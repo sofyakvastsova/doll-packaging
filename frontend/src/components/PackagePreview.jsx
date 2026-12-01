@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import '@fontsource/lobster/latin-400.css'
 import { createMonsterHighSvg, monsterHighSheets } from '../data/monsterHighPalette'
+import { createBratzSvg } from '../data/bratzPalette'
 import bratzSheet20 from '../../../templates/bratz/A4 - 20.svg?url'
 import bratzSheet21 from '../../../templates/bratz/A4 - 21.svg?url'
 import bratzSheet24 from '../../../templates/bratz/A4 - 24.svg?url'
@@ -7,10 +9,10 @@ import bratzSheet25 from '../../../templates/bratz/A4 - 25.svg?url'
 import bratzBlister from '../../../templates/bratz/блитсер.svg?url'
 
 const bratzSheets = [
-  { name: 'Лист 1', url: bratzSheet20 },
-  { name: 'Лист 2', url: bratzSheet21 },
-  { name: 'Лист 3', url: bratzSheet24 },
-  { name: 'Лист 4', url: bratzSheet25 },
+  { name: 'Лист 1', id: 'sheet20', url: bratzSheet20 },
+  { name: 'Лист 2', id: 'sheet21', url: bratzSheet21 },
+  { name: 'Лист 3', id: 'sheet24', url: bratzSheet24 },
+  { name: 'Лист 4', id: 'sheet25', url: bratzSheet25 },
   { name: 'Блистер', url: bratzBlister },
 ]
 
@@ -18,8 +20,56 @@ function PackagePreview({
   packagingType,
   accentColor,
   dollImage,
+  bratzColors,
+  dollName,
 }) {
   const [monsterHighSvgSources, setMonsterHighSvgSources] = useState([])
+  const [bratzSvgSources, setBratzSvgSources] = useState({})
+  const nameAreaRef = useRef(null)
+  const nameLayerRef = useRef(null)
+  const nameTextRef = useRef(null)
+  const bratzName = dollName?.replace(/[^a-zA-Z ]/g, '').trim().toUpperCase() || ''
+
+  useLayoutEffect(() => {
+    const area = nameAreaRef.current
+    const layer = nameLayerRef.current
+    const text = nameTextRef.current
+    if (!area || !layer || !text || !bratzName) return
+
+    let active = true
+    const fitName = () => {
+      if (!active) return
+      const areaRect = area.getBoundingClientRect()
+      const layerRect = layer.getBoundingClientRect()
+      const bounds = text.getBBox()
+      if (!areaRect.width || !areaRect.height || !layerRect.width || !layerRect.height || !bounds.width || !bounds.height) return
+
+      const scaleX = 595 / layerRect.width
+      const scaleY = 842 / layerRect.height
+      const left = (areaRect.left - layerRect.left) * scaleX
+      const top = (areaRect.top - layerRect.top) * scaleY
+      const width = areaRect.width * scaleX
+      const height = areaRect.height * scaleY
+      const padding = 3
+      const scale = Math.min(1, Math.max(0, width - padding * 2) / bounds.width, Math.max(0, height - padding * 2) / bounds.height)
+      const translateX = left + (width - bounds.width * scale) / 2 - bounds.x * scale
+      const translateY = top + (height - bounds.height * scale) / 2 - bounds.y * scale
+      text.setAttribute('transform', `translate(${translateX} ${translateY}) scale(${scale})`)
+      text.style.visibility = 'visible'
+    }
+
+    fitName()
+    const observer = new ResizeObserver(fitName)
+    observer.observe(area)
+    observer.observe(layer)
+    document.fonts.ready.then(fitName)
+    document.fonts.addEventListener('loadingdone', fitName)
+    return () => {
+      active = false
+      observer.disconnect()
+      document.fonts.removeEventListener('loadingdone', fitName)
+    }
+  }, [packagingType, bratzName])
 
   useEffect(() => {
     let active = true
@@ -38,6 +88,18 @@ function PackagePreview({
     return () => {
       active = false
     }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    Promise.all(bratzSheets.filter((sheet) => sheet.id).map(async (sheet) => {
+      const response = await fetch(sheet.url)
+      if (!response.ok) throw new Error('Не удалось загрузить шаблон')
+      return [sheet.id, await response.text()]
+    }))
+      .then((sources) => { if (active) setBratzSvgSources(Object.fromEntries(sources)) })
+      .catch(() => { if (active) setBratzSvgSources(null) })
+    return () => { active = false }
   }, [])
 
   if (packagingType === 'monster-high') {
@@ -66,20 +128,35 @@ function PackagePreview({
 
   return (
     <div className="package-preview package-preview--bratz">
+        {bratzSvgSources === null ? <span className="template-loading" role="alert">Не удалось загрузить цвета шаблона Bratz.</span> : null}
         <div className="bratz-sheets" aria-label="Листы шаблона Bratz">
-          {bratzSheets.map((sheet) => (
+          {bratzSheets.map((sheet) => {
+            const source = bratzSvgSources?.[sheet.id]
+            const url = source
+              ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(createBratzSvg(source, sheet.id, bratzColors))}`
+              : sheet.url
+            return (
             <figure className="bratz-sheet" key={sheet.name}>
-              {sheet.url === bratzSheet20 || sheet.url === bratzSheet21 ? (
+              {sheet.id === 'sheet20' || sheet.id === 'sheet21' ? (
                 <div className="bratz-sheet-art">
-                  <img className="bratz-sheet-background" src={sheet.url} alt={`Bratz: ${sheet.name}`} />
-                  {dollImage ? <img src={dollImage} alt="Кукла" className={sheet.url === bratzSheet20 ? 'bratz-doll-half' : 'bratz-doll'} /> : null}
+                  <img className="bratz-sheet-background" src={url} alt={`Bratz: ${sheet.name}`} />
+                  {dollImage ? <img src={dollImage} alt="Кукла" className={sheet.id === 'sheet20' ? 'bratz-doll-half' : 'bratz-doll'} /> : null}
+                  {sheet.id === 'sheet21' ? <div ref={nameAreaRef} className="bratz-name-area" aria-hidden="true" /> : null}
+                  {sheet.id === 'sheet21' && bratzName ? (
+                    <svg ref={nameLayerRef} className="bratz-name-layer" viewBox="0 0 595 842" aria-label="Имя на упаковке">
+                      <text ref={nameTextRef} className="bratz-name-text" x="0" y="0" textAnchor="start" style={{ stroke: bratzColors?.text || '#8D3A95' }}>
+                        {bratzName}
+                      </text>
+                    </svg>
+                  ) : null}
                 </div>
               ) : (
-                <img src={sheet.url} alt={`Bratz: ${sheet.name}`} />
+                <img src={url} alt={`Bratz: ${sheet.name}`} />
               )}
               <figcaption>{sheet.name}</figcaption>
             </figure>
-          ))}
+            )
+          })}
         </div>
     </div>
   )

@@ -448,6 +448,104 @@
   position: relative;
 }
 
+.bratz-name-area {
+  position: absolute;
+  left: 10%;
+  top: 79%;
+  width: 40%;
+  height: 11%;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.bratz-name-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.bratz-name-text {
+  visibility: hidden;
+  font-family: 'Lobster', cursive;
+  font-size: 60px;
+  fill: white;
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  paint-order: stroke fill;
+}
+
+.bratz-color-grid {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(72px, 30%);
+  grid-template-rows: repeat(5, minmax(52px, auto));
+  gap: 8px;
+  align-items: center;
+}
+
+.bratz-color-swatch {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #9d8fa1;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.bratz-color-swatch--active {
+  outline: 3px solid #402748;
+  outline-offset: 2px;
+}
+
+.bratz-color-field {
+  min-width: 0;
+}
+
+.bratz-color-field label,
+.bratz-color-picker label {
+  display: block;
+  color: #433b50;
+  font-size: 0.75rem;
+  line-height: 1.2;
+}
+
+.bratz-color-field input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 3px;
+  padding: 5px 7px;
+  border: 1px solid #bfb4c5;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.bratz-color-field input[aria-invalid="true"] {
+  border-color: #b13561;
+}
+
+.bratz-color-picker {
+  grid-column: 3;
+  grid-row: 1 / span 5;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bratz-color-picker input {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  padding: 2px;
+  border: 1px solid #bfb4c5;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
 .bratz-doll-half {
   position: absolute;
   left: 62%;

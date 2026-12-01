@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from starlette.responses import Response
 
 from app.db import database
+from app.services.export.pdf_export import build_pdf, can_export_pdf, export_snapshot_hash
 from app.storage.local import local_storage
 
 router = APIRouter(prefix='/api/projects', tags=['projects'])
@@ -150,3 +151,70 @@ def remove_project_asset(project_id: str, asset_id: str, x_guest_token: str | No
             raise HTTPException(status_code=404, detail='Файл проекта не найден.')
         local_storage.delete(storage_key)
     return Response(status_code=204)
+
+
+@router.post('/{project_id}/export', status_code=201)
+def export_project(project_id: str, x_guest_token: str | None = Header(default=None)):
+    project = _authorized_project(project_id, x_guest_token)
+    if not can_export_pdf(project_id):
+        raise HTTPException(status_code=403, detail='Экспорт проекта невозможен.')
+    hash_ = export_snapshot_hash(project_id)
+    build_pdf.delay(project_id, hash_)
+    return {'detail': 'Проект находится в процессе экспорта.'}
+
+
+@router.post('/{project_id}/export/pdf')
+def export_project_pdf(project_id: str, x_guest_token: str | None = Header(default=None)):
+    _authorized_project(project_id, x_guest_token)
+    if not can_export_pdf():
+        raise HTTPException(status_code=402, detail='Скачивание PDF требует подтверждения права экспорта.')
+
+    snapshot = database.project_snapshot(project_id)
+    snapshot_hash = export_snapshot_hash(snapshot)
+
+    for asset in reversed(snapshot['assets']):
+        if asset['asset_type'] == 'pdf' and asset.get('metadata', {}).get('snapshot_hash') == snapshot_hash:
+            internal_asset = database.get_asset(project_id, asset['id'])
+            if internal_asset:
+                try:
+                    content = local_storage.read(internal_asset['storage_key'])
+                    return Response(content, media_type='application/pdf', headers={
+                        'Content-Disposition': f'attachment; filename="{project_id}-packaging.pdf"',
+                        'Cache-Control': 'private, no-store',
+                        'X-Design-Snapshot': snapshot_hash,
+                    })
+                except FileNotFoundError:
+                    pass
+
+    task = database.create_task(project_id, 'pdf_export', provider='cairosvg', parameters={'snapshot_hash': snapshot_hash})
+    transparent_asset = next((asset for asset in reversed(snapshot['assets']) if asset['asset_type'] == 'transparent_doll'), None)
+    transparent_bytes = None
+    if transparent_asset:
+        try:
+            transparent_bytes = local_storage.read(database.get_asset(project_id, transparent_asset['id'])['storage_key'])
+        except (FileNotFoundError, TypeError):
+            transparent_bytes = None
+
+    if snapshot['style'] == 'monster_high' and transparent_asset is None:
+        database.finish_task(task['id'], status='failed', error_message='Требуется прозрачное изображение куклы Monster High.')
+        raise HTTPException(status_code=409, detail='Сначала сформируйте и обработайте изображение куклы.')
+
+    try:
+        pdf_bytes = build_pdf(snapshot, transparent_bytes)
+        with local_storage.exclusive_lock():
+            storage_key = local_storage.save(project_id, 'pdf', pdf_bytes, 'application/pdf')
+            asset = database.add_asset(project_id, 'pdf', storage_key, 'application/pdf', len(pdf_bytes), {
+                'snapshot_hash': snapshot_hash,
+                'page_count': 5 if snapshot['style'] == 'bratz' else 4,
+                'page_format': 'A4',
+            })
+        database.finish_task(task['id'], status='succeeded', output_asset_id=asset['id'])
+    except Exception as error:
+        database.finish_task(task['id'], status='failed', error_message=type(error).__name__)
+        raise HTTPException(status_code=502, detail=f'Не удалось сформировать PDF: {type(error).__name__}') from error
+
+    return Response(pdf_bytes, media_type='application/pdf', headers={
+        'Content-Disposition': f'attachment; filename="{project_id}-packaging.pdf"',
+        'Cache-Control': 'private, no-store',
+        'X-Design-Snapshot': snapshot_hash,
+    })

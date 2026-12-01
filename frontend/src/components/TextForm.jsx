@@ -1,4 +1,4 @@
-function TextForm({ dollName, description, onNameChange, onDescriptionChange }) {
+function TextForm({ dollName, description, onNameChange, onDescriptionChange, latinNameOnly = false }) {
   return (
     <div className="field-block">
       <label className="field-label" htmlFor="doll-name">Имя</label>
@@ -6,8 +6,8 @@ function TextForm({ dollName, description, onNameChange, onDescriptionChange }) 
         id="doll-name"
         className="text-input"
         type="text"
-        value={dollName}
-        onChange={(event) => onNameChange(event.target.value)}
+        value={latinNameOnly ? dollName.replace(/[^a-zA-Z ]/g, '').toUpperCase() : dollName}
+        onChange={(event) => onNameChange(latinNameOnly ? event.target.value.replace(/[^a-zA-Z ]/g, '').toUpperCase() : event.target.value)}
         placeholder="Введите имя"
       />
 

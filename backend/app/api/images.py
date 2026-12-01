@@ -35,6 +35,51 @@ async def upload_image(file: UploadFile = File(...)):
         return save_uploaded_image(file)
 
 
+async def _remove_project_background(project_id: str, generated_asset: dict, image_bytes: bytes):
+    background_task = database.create_task(
+        project_id,
+        'background_removal',
+        input_asset_id=generated_asset['id'],
+        provider='rembg:isnet-general-use',
+    )
+    try:
+        prepared = await run_in_threadpool(prepare_doll_image, image_bytes)
+        output_asset = _save_project_asset(project_id, 'transparent_doll', prepared.png_bytes, 'image/png', {
+            'width': prepared.width,
+            'height': prepared.height,
+        })
+        database.finish_task(background_task['id'], status='succeeded', output_asset_id=output_asset['id'])
+    except Exception as error:
+        safe_message = error.detail if isinstance(error, HTTPException) else type(error).__name__
+        database.finish_task(background_task['id'], status='failed', error_message=str(safe_message)[:1000])
+        raise HTTPException(status_code=502, detail='Не удалось удалить фон. Исходное изображение сохранено в проекте.') from error
+    return output_asset, background_task, prepared
+
+
+@router.post('/projects/{project_id}/assets/{asset_id}/remove-background')
+async def remove_generated_background(project_id: str, asset_id: str, x_guest_token: str | None = Header(default=None)):
+    _authorized_project(project_id, x_guest_token)
+    generated_asset = database.get_asset(project_id, asset_id)
+    if generated_asset is None or generated_asset['asset_type'] not in {'generated_doll', 'original_photo'}:
+        raise HTTPException(status_code=404, detail='Изображение проекта не найдено.')
+    try:
+        image_bytes = local_storage.read(generated_asset['storage_key'])
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail='Изображение не найдено в хранилище.') from error
+    try:
+        await run_in_threadpool(initialize_background_removal)
+    except BackgroundRemovalError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    output_asset, background_task, prepared = await _remove_project_background(project_id, generated_asset, image_bytes)
+    return {
+        **database.asset_response(output_asset),
+        'success': True,
+        'background_task_id': background_task['id'],
+        'width': prepared.width,
+        'height': prepared.height,
+    }
+
+
 @router.post('/images/generate')
 async def generate_image(
     source_filename: str = Form(...),
@@ -46,7 +91,7 @@ async def generate_image(
     if project_id:
         return await _generate_project_image(source_filename, style, project_id, guest_token or x_guest_token)
 
-    if style == DollStyle.MONSTER_HIGH:
+    if style in (DollStyle.BRATZ, DollStyle.MONSTER_HIGH):
         try:
             await run_in_threadpool(initialize_background_removal)
         except BackgroundRemovalError as error:
@@ -55,7 +100,7 @@ async def generate_image(
     result = await generate_doll_illustration(source_filename, style.value)
     with local_storage.exclusive_lock():
         saved = save_generated_image(result.image_bytes, result.content_type)
-    if style == DollStyle.MONSTER_HIGH:
+    if style in (DollStyle.BRATZ, DollStyle.MONSTER_HIGH):
         try:
             prepared = await run_in_threadpool(prepare_doll_image, result.image_bytes)
         except BackgroundRemovalError as error:
@@ -84,11 +129,10 @@ async def _generate_project_image(source_asset_id: str, style: DollStyle, projec
 
     source_bytes = local_storage.read(source_asset['storage_key'])
     source_name = Path(source_asset['storage_key']).name
-    if style == DollStyle.MONSTER_HIGH:
-        try:
-            await run_in_threadpool(initialize_background_removal)
-        except BackgroundRemovalError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
+        await run_in_threadpool(initialize_background_removal)
+    except BackgroundRemovalError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
     generation_task = database.create_task(
         project_id,
@@ -111,24 +155,8 @@ async def _generate_project_image(source_asset_id: str, style: DollStyle, projec
 
     output_asset = generated_asset
     background_task = None
-    if style == DollStyle.MONSTER_HIGH:
-        background_task = database.create_task(
-            project_id,
-            'background_removal',
-            input_asset_id=generated_asset['id'],
-            provider='rembg:isnet-general-use',
-        )
-        try:
-            prepared = await run_in_threadpool(prepare_doll_image, result.image_bytes)
-            output_asset = _save_project_asset(project_id, 'transparent_doll', prepared.png_bytes, 'image/png', {
-                'width': prepared.width,
-                'height': prepared.height,
-            })
-            database.finish_task(background_task['id'], status='succeeded', output_asset_id=output_asset['id'])
-        except Exception as error:
-            safe_message = error.detail if isinstance(error, HTTPException) else type(error).__name__
-            database.finish_task(background_task['id'], status='failed', error_message=safe_message[:1000])
-            raise HTTPException(status_code=502, detail=f'Удаление фона не выполнено. Исходная генерация сохранена в проекте как asset {generated_asset["id"]}.') from error
+    if style in (DollStyle.BRATZ, DollStyle.MONSTER_HIGH):
+        output_asset, background_task, prepared = await _remove_project_background(project_id, generated_asset, result.image_bytes)
 
     response = {
         **database.asset_response(output_asset),
@@ -143,6 +171,6 @@ async def _generate_project_image(source_asset_id: str, style: DollStyle, projec
         'ended_at': result.ended_at,
         'duration_ms': result.duration_ms,
     }
-    if style == DollStyle.MONSTER_HIGH:
+    if background_task is not None:
         response.update({'width': prepared.width, 'height': prepared.height})
     return response

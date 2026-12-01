@@ -190,3 +190,50 @@ export async function generateProjectDoll(sourceAssetId, style, project) {
     return { ok: false, error: error.message || 'Не удалось связаться с PhotoPanda.' }
   }
 }
+
+export async function removeGeneratedBackground(assetId, project) {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/projects/${project.id}/assets/${assetId}/remove-background`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': project.guest_token },
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok) return { ok: false, error: payload?.detail || 'Не удалось удалить фон.' }
+    return { ok: true, data: { ...payload, filename: payload.id, url: await loadPrivateAsset(payload.url, project) } }
+  } catch {
+    return { ok: false, error: 'Не удалось удалить фон. Проверьте соединение с сервером.' }
+  }
+}
+
+export async function exportProjectPdf(project) {
+  if (!project) return { ok: false, error: 'Проект ещё загружается.' }
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/projects/${project.id}/export/pdf`, {
+      method: 'POST',
+      headers: { 'X-Guest-Token': project.guest_token },
+    })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null)
+      return { ok: false, error: payload?.detail || 'Не удалось сформировать PDF.' }
+    }
+    const contentType = response.headers.get('content-type') || ''
+    if (!contentType.startsWith('application/pdf')) {
+      return { ok: false, error: 'Сервер вернул файл неверного формата.' }
+    }
+    const blob = await response.blob()
+    const disposition = response.headers.get('content-disposition') || ''
+    const nameMatch = disposition.match(/filename="?([^";]+)"?/i)
+    const filename = nameMatch?.[1] || `${project.id}-packaging.pdf`
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Не удалось скачать PDF.' }
+  }
+}

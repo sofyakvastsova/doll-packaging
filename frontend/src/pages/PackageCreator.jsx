@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import PackagingTypeSelector from '../components/PackagingTypeSelector'
 import ImageUpload from '../components/ImageUpload'
-import BackgroundSelector from '../components/BackgroundSelector'
+import BratzColorPanel from '../components/BratzColorPanel'
 import LogoUpload from '../components/LogoUpload'
 import TextForm from '../components/TextForm'
 import PackagePreview from '../components/PackagePreview'
 import ServerStatus from '../components/ServerStatus'
-import { checkHealth, createProject, deleteProjectAsset, loadProject, updateProject } from '../services/api'
+import { checkHealth, createProject, deleteProjectAsset, exportProjectPdf, loadProject, updateProject } from '../services/api'
 import { outerBackgrounds, innerBackgrounds } from '../data/backgrounds'
 import { ORIGINAL_MONSTER_HIGH_ACCENT } from '../data/monsterHighPalette'
+import { DEFAULT_BRATZ_COLORS } from '../data/bratzPalette'
 
 const defaultOuter = outerBackgrounds[0]
 const defaultInner = innerBackgrounds[0]
@@ -16,6 +17,7 @@ const defaultInner = innerBackgrounds[0]
 function PackageCreator() {
   const [packagingType, setPackagingType] = useState('monster-high')
   const [accentColor, setAccentColor] = useState(ORIGINAL_MONSTER_HIGH_ACCENT)
+  const [bratzColors, setBratzColors] = useState(DEFAULT_BRATZ_COLORS)
   const [dollImage, setDollImage] = useState('')
   const [dollImageName, setDollImageName] = useState('')
   const [uploadedPhoto, setUploadedPhoto] = useState({ url: '', filename: '' })
@@ -36,6 +38,7 @@ function PackageCreator() {
   const [logoAssetId, setLogoAssetId] = useState('')
   const [outerBackgroundAssetId, setOuterBackgroundAssetId] = useState('')
   const [innerBackgroundAssetId, setInnerBackgroundAssetId] = useState('')
+  const [isDownloading, setIsDownloading] = useState(false)
   const projectInitRef = useRef(null)
   const projectSaveQueue = useRef(Promise.resolve())
 
@@ -65,6 +68,12 @@ function PackageCreator() {
       if (loaded.style) setPackagingType(loaded.style.replace('_', '-'))
       const settings = loaded.settings || {}
       if (settings.accentColor) setAccentColor(settings.accentColor)
+      if (settings.bratzColors && typeof settings.bratzColors === 'object') {
+        setBratzColors(Object.fromEntries(Object.entries(DEFAULT_BRATZ_COLORS).map(([id, fallback]) => {
+          const value = settings.bratzColors[id]
+          return [id, typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : fallback]
+        })))
+      }
       if (settings.imageSource) setImageSource(settings.imageSource)
       if (settings.outerBackground) {
         setOuterBackground({ ...settings.outerBackground, value: loaded.outerBackgroundUrl || settings.outerBackground.value })
@@ -114,6 +123,7 @@ function PackageCreator() {
       style: packagingType.replace('-', '_'),
       settings: {
         accentColor,
+        bratzColors,
         imageSource,
         outerBackground: outerBackground.kind === 'custom'
           ? { ...outerBackground, value: '', assetId: outerBackgroundAssetId }
@@ -138,10 +148,27 @@ function PackageCreator() {
         .catch((error) => setProjectError(error.message))
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [project, packagingType, accentColor, imageSource, outerBackground, innerBackground, dollName, description, sourceAssetId, dollAssetId, generatedAssetId, logoAssetId, outerBackgroundAssetId, innerBackgroundAssetId])
+  }, [project, packagingType, accentColor, bratzColors, imageSource, outerBackground, innerBackground, dollName, description, sourceAssetId, dollAssetId, generatedAssetId, logoAssetId, outerBackgroundAssetId, innerBackgroundAssetId])
 
   const handleGenerate = () => {
     setGenerateState('Данные готовы к формированию')
+  }
+
+  const handleDownload = async () => {
+    if (!project || isDownloading) return
+    setProjectError('')
+    setIsDownloading(true)
+    setGenerateState('Формирование PDF…')
+    try {
+      const result = await exportProjectPdf(project)
+      if (!result.ok) throw new Error(result.error)
+      setGenerateState('PDF успешно скачан')
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : 'Не удалось скачать PDF.')
+      setGenerateState('Ошибка при скачивании PDF')
+    } finally {
+      setIsDownloading(false)
+    }
   }
 
   return (
@@ -155,6 +182,7 @@ function PackageCreator() {
           <PackagePreview
             packagingType={packagingType}
             accentColor={accentColor}
+            bratzColors={bratzColors}
             dollImage={dollImage}
             outerBackground={outerBackground}
             innerBackground={innerBackground}
@@ -181,12 +209,20 @@ function PackageCreator() {
             </div>
           ) : null}
 
+          {packagingType === 'bratz' ? (
+            <BratzColorPanel
+              colors={bratzColors}
+              onChange={(zone, color) => setBratzColors((previous) => ({ ...previous, [zone]: color }))}
+            />
+          ) : null}
+
           <ImageUpload
             value={dollImage}
             fileName={dollImageName}
             imageSource={imageSource}
             sourceImageUrl={uploadedPhoto.url}
             sourceFilename={uploadedPhoto.filename}
+            generatedAssetId={generatedAssetId}
             project={project}
             style={packagingType.replace('-', '_')}
             onSourceChange={setImageSource}
@@ -206,6 +242,11 @@ function PackageCreator() {
               if (assetId) setDollAssetId(assetId)
               if (rawAssetId) setGeneratedAssetId(rawAssetId)
             }}
+            onUploadedBackgroundRemoved={(url, fileName, assetId) => {
+              setDollImage(url)
+              setDollImageName(fileName)
+              setDollAssetId(assetId)
+            }}
             onRemove={() => {
               Promise.all([sourceAssetId, dollAssetId, generatedAssetId].filter(Boolean).map((id) => deleteProjectAsset(id, project)))
                 .catch((error) => setProjectError(error.message))
@@ -217,46 +258,6 @@ function PackageCreator() {
               setGeneratedAssetId('')
             }}
           />
-
-          {packagingType === 'bratz' ? (
-            <BackgroundSelector
-              label="Внешний фон"
-              slot="outer_background"
-              options={outerBackgrounds}
-              value={outerBackground}
-              project={project}
-              onSelect={(selection) => {
-                if (outerBackgroundAssetId) deleteProjectAsset(outerBackgroundAssetId, project).catch((error) => setProjectError(error.message))
-                setOuterBackground(selection)
-                setOuterBackgroundAssetId('')
-              }}
-              onCustomUpload={(url, assetId) => {
-                if (outerBackgroundAssetId) deleteProjectAsset(outerBackgroundAssetId, project).catch((error) => setProjectError(error.message))
-                setOuterBackground({ kind: 'custom', value: url, id: 'custom-outer', assetId })
-                setOuterBackgroundAssetId(assetId)
-              }}
-            />
-          ) : null}
-
-          {packagingType === 'bratz' ? (
-            <BackgroundSelector
-              label="Внутренний фон"
-              slot="inner_background"
-              options={innerBackgrounds}
-              value={innerBackground}
-              project={project}
-              onSelect={(selection) => {
-                if (innerBackgroundAssetId) deleteProjectAsset(innerBackgroundAssetId, project).catch((error) => setProjectError(error.message))
-                setInnerBackground(selection)
-                setInnerBackgroundAssetId('')
-              }}
-              onCustomUpload={(url, assetId) => {
-                if (innerBackgroundAssetId) deleteProjectAsset(innerBackgroundAssetId, project).catch((error) => setProjectError(error.message))
-                setInnerBackground({ kind: 'custom', value: url, id: 'custom-inner', assetId })
-                setInnerBackgroundAssetId(assetId)
-              }}
-            />
-          ) : null}
 
           <LogoUpload
             value={logo}
@@ -278,6 +279,7 @@ function PackageCreator() {
           <TextForm
             dollName={dollName}
             description={description}
+            latinNameOnly={packagingType === 'bratz'}
             onNameChange={setDollName}
             onDescriptionChange={setDescription}
           />
@@ -287,6 +289,9 @@ function PackageCreator() {
             <ServerStatus status={serverStatus} />
             <button type="button" className="submit-button" disabled={!project} onClick={handleGenerate}>
               Сформировать упаковку
+            </button>
+            <button type="button" className="submit-button" disabled={!project || isDownloading} onClick={handleDownload}>
+              {isDownloading ? 'Формирование PDF…' : 'Скачать PDF'}
             </button>
             {generateState ? <p className="generate-message">{generateState}</p> : null}
             {projectError ? <p className="upload-status upload-status--error" role="alert">{projectError}</p> : null}

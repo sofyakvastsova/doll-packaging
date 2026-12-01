@@ -1,0 +1,249 @@
+import base64
+import hashlib
+import json
+import os
+import re
+from io import BytesIO
+from pathlib import Path
+
+import cairosvg
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.ttLib import TTFont
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+
+PROJECT_ROOT = Path(__file__).resolve().parents[4]
+BACKEND_ROOT = PROJECT_ROOT / 'backend'
+LOBSTER_FONT = BACKEND_ROOT / 'assets' / 'fonts' / 'Lobster-Regular.ttf'
+PAGE_WIDTH = 595
+PAGE_HEIGHT = 842
+
+MONSTER_SHEET_FILES = ['A4 - 26.svg', 'A4 - 27.svg', 'A4 - 28.svg', 'A4 - 29.svg']
+BRATZ_SHEET_FILES = ['A4 - 20.svg', 'A4 - 21.svg', 'A4 - 24.svg', 'A4 - 25.svg', 'блитсер.svg']
+
+BRATZ_COLORS = {
+    'text': (('#833F91', '#8D3A95'), '#8D3A95'),
+    'background1': (('#FFF4DF', '#FFF4DD'), '#FFF4DD'),
+    'background2': (('#F7EAFF', '#FAE9FF'), '#FAE9FF'),
+    'decoration1': (('#F5D596', '#FBD48D'), '#FBD48D'),
+    'decoration2': (('#E6B6F0', '#EEB4F4'), '#EEB4F4'),
+}
+
+
+class PDFExportError(Exception):
+    pass
+
+
+def can_export_pdf() -> bool:
+    return os.getenv('PDF_EXPORT_ACCESS', 'allow').strip().lower() in {'allow', 'free', '1', 'true', 'yes'}
+
+
+def export_snapshot_hash(snapshot: dict) -> str:
+    settings = snapshot.get('settings') if isinstance(snapshot.get('settings'), dict) else {}
+    design_assets = []
+    for asset in snapshot.get('assets', []):
+        if asset.get('asset_type') in {'original_photo', 'generated_doll', 'transparent_doll'}:
+            design_assets.append((asset.get('asset_type'), asset.get('id'), asset.get('size_bytes')))
+
+    style = snapshot.get('style')
+    sheet_files = MONSTER_SHEET_FILES if style == 'monster_high' else BRATZ_SHEET_FILES
+    template_dir = PROJECT_ROOT / 'templates' / ('monster-high' if style == 'monster_high' else 'bratz')
+    template_versions = []
+    for filename in sheet_files:
+        template_path = template_dir / filename
+        if template_path.is_file():
+            template_versions.append((filename, hashlib.sha256(template_path.read_bytes()).hexdigest()))
+
+    payload = {
+        'renderer_version': 'bratz-overlay-v2',
+        'style': style,
+        'template_id': snapshot.get('template_id'),
+        'settings': settings,
+        'design_assets': sorted(design_assets),
+        'template_versions': template_versions,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def _replace_svg_colors(svg_source: str, style: str, settings: dict) -> str:
+    if style == 'monster_high':
+        accent = settings.get('accentColor', '#FF0081')
+        if not isinstance(accent, str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', accent):
+            accent = '#FF0081'
+        return svg_source.replace('#FF0081', accent)
+
+    bratz_colors = settings.get('bratzColors') if isinstance(settings.get('bratzColors'), dict) else {}
+    for zone, (sources, default) in BRATZ_COLORS.items():
+        value = bratz_colors.get(zone, default)
+        if not isinstance(value, str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', value):
+            value = default
+        for source in sources:
+            svg_source = svg_source.replace(source, value)
+    return svg_source
+
+
+def _doll_name(settings: dict) -> str:
+    name = settings.get('dollName', '')
+    if not isinstance(name, str):
+        return ''
+    return ''.join(ch for ch in name.upper() if ch.isascii() and (ch.isalpha() or ch == ' ')).strip()
+
+
+def _png_image_svg(doll_bytes: bytes, x: float, y: float, width: float, height: float) -> str:
+    image = Image.open(BytesIO(doll_bytes)).convert('RGBA')
+    scale = min(width / image.width, height / image.height)
+    rendered_width = image.width * scale
+    rendered_height = image.height * scale
+    left = x + (width - rendered_width) / 2
+    top = y + (height - rendered_height)
+    encoded = base64.b64encode(doll_bytes).decode('ascii')
+    return (f'<image x="{left:.3f}" y="{top:.3f}" width="{rendered_width:.3f}" height="{rendered_height:.3f}" '
+            f'preserveAspectRatio="xMidYMax meet" href="data:image/png;base64,{encoded}"/>')
+
+
+def _lobster_name_paths(name: str, left: float, top: float, width: float, height: float, text_color: str) -> str:
+    if not name:
+        return ''
+    if not LOBSTER_FONT.is_file():
+        raise PDFExportError('Шрифт Lobster не найден для экспорта имени.')
+
+    font = TTFont(str(LOBSTER_FONT))
+    cmap = font.getBestCmap()
+    glyph_set = font.getGlyphSet()
+    glyf = font['glyf']
+    hmtx = font['hmtx'].metrics
+    units = font['head'].unitsPerEm
+
+    glyph_names = [cmap.get(ord(ch), '.notdef') for ch in name]
+    advances = [hmtx[glyph][0] for glyph in glyph_names]
+    total_advance = sum(advances)
+
+    size = 60
+    while size > 10:
+        if total_advance * size / units <= width - 6:
+            break
+        size -= 1
+
+    scale = size / units
+    paths = []
+    cursor = 0
+    bbox_x_min = bbox_x_max = None
+    bbox_y_min = bbox_y_max = None
+
+    for glyph_name, advance in zip(glyph_names, advances):
+        glyph = glyph_set[glyph_name]
+        pen = SVGPathPen(glyph_set)
+        glyph.draw(pen)
+        path = pen.getCommands()
+        if path:
+            paths.append((cursor, path))
+
+        if glyph_name in glyf:
+            bounds_pen = BoundsPen(glyph_set)
+            glyph.draw(bounds_pen)
+            bounding = bounds_pen.bounds
+        else:
+            bounding = None
+        if bounding:
+            x_min, y_min, x_max, y_max = bounding
+            sx_min = (cursor + x_min) * scale
+            sx_max = (cursor + x_max) * scale
+            sy_min = y_min * scale
+            sy_max = y_max * scale
+            bbox_x_min = sx_min if bbox_x_min is None else min(bbox_x_min, sx_min)
+            bbox_x_max = sx_max if bbox_x_max is None else max(bbox_x_max, sx_max)
+            bbox_y_min = sy_min if bbox_y_min is None else min(bbox_y_min, sy_min)
+            bbox_y_max = sy_max if bbox_y_max is None else max(bbox_y_max, sy_max)
+        cursor += advance
+
+    rendered_width = bbox_x_max - bbox_x_min if bbox_x_min is not None and bbox_x_max is not None else total_advance * scale
+    rendered_height = bbox_y_max - bbox_y_min if bbox_y_min is not None and bbox_y_max is not None else size
+    origin_x = left + (width - rendered_width) / 2 - (bbox_x_min or 0)
+    origin_y = top + (height - rendered_height) / 2 - (bbox_y_min or 0)
+
+    path_elements = []
+    for cursor, path in paths:
+        path_elements.append(
+            f'<path d="{path}" transform="translate({origin_x:.3f} {origin_y:.3f}) '
+            f'translate({cursor * scale:.3f} 0) scale({scale:.6f} {-scale:.6f})"/>'
+        )
+
+    return (f'<g fill="white" fill-rule="evenodd" stroke="{text_color}" stroke-width="2" '
+            f'stroke-linejoin="round" paint-order="stroke fill">{"".join(path_elements)}</g>')
+
+
+def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, settings: dict) -> bytes:
+    parts = []
+    if doll_bytes:
+        if style == 'monster_high' and index == 1:
+            parts.append(_png_image_svg(doll_bytes, 267.775, 244.38, 274, 404))
+        elif style == 'bratz' and index in (0, 1):
+            if index == 0:
+                parts.append(_bratz_half_doll_svg(doll_bytes))
+            else:
+                parts.append(_png_image_svg(doll_bytes, 190.4, 210.7, 417, 589))
+    if style == 'bratz' and index == 1:
+        bratz_colors = settings.get('bratzColors') if isinstance(settings.get('bratzColors'), dict) else {}
+        text_color = bratz_colors.get('text', '#8D3A95')
+        if not isinstance(text_color, str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', text_color):
+            text_color = '#8D3A95'
+        parts.append(_lobster_name_paths(name, 59.5, 665.98, 238, 92.62, text_color))
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="595" height="842" viewBox="0 0 595 842">{"".join(parts)}</svg>'
+    return cairosvg.svg2pdf(bytestring=svg.encode('utf-8'), output_width=595, output_height=842)
+
+
+def _bratz_half_doll_svg(doll_bytes: bytes) -> str:
+    image = Image.open(BytesIO(doll_bytes)).convert('RGBA')
+    left = 595 * 0.62
+    top = 842 * 0.71
+    width = 595 * 0.30
+    natural_height = width * image.height / image.width
+    visible_height = natural_height / 2
+    clip_bottom = min(top + visible_height, 842)
+    encoded = base64.b64encode(doll_bytes).decode('ascii')
+    markup = (
+        f'<image x="{left:.3f}" y="{top:.3f}" width="{width:.3f}" height="{natural_height:.3f}" '
+        f'preserveAspectRatio="xMidYMax meet" href="data:image/png;base64,{encoded}"/>'
+    )
+    return (
+        f'<clipPath id="dollClip"><rect x="{left:.3f}" y="{top:.3f}" '
+        f'width="{width:.3f}" height="{clip_bottom - top:.3f}"/></clipPath>'
+        f'<g clip-path="url(#dollClip)">{markup}</g>'
+    )
+
+
+def build_pdf(snapshot: dict, transparent_doll_bytes: bytes | None) -> bytes:
+    if not can_export_pdf():
+        raise PDFExportError('Скачивание PDF недоступно до подтверждения права экспорта.')
+
+    style = snapshot.get('style')
+    if style not in {'monster_high', 'bratz'}:
+        raise PDFExportError('Стиль проекта не поддерживает PDF.')
+    settings = snapshot.get('settings') if isinstance(snapshot.get('settings'), dict) else {}
+
+    template_dir = PROJECT_ROOT / 'templates' / ('monster-high' if style == 'monster_high' else 'bratz')
+    sheet_files = MONSTER_SHEET_FILES if style == 'monster_high' else BRATZ_SHEET_FILES
+    output = PdfWriter()
+
+    for index, filename in enumerate(sheet_files):
+        template_path = template_dir / filename
+        if not template_path.is_file():
+            raise PDFExportError(f'Шаблон не найден: {filename}')
+        svg_source = _replace_svg_colors(template_path.read_text(encoding='utf-8'), style, settings)
+        base_pdf = cairosvg.svg2pdf(bytestring=svg_source.encode('utf-8'), output_width=595, output_height=842)
+        base_page = PdfReader(BytesIO(base_pdf)).pages[0]
+        base_page.scale_to(595.28, 841.89)
+
+        overlay_pdf = _svg_overlay(transparent_doll_bytes, _doll_name(settings), style, index, settings)
+        overlay_page = PdfReader(BytesIO(overlay_pdf)).pages[0]
+        overlay_page.scale_to(595.28, 841.89)
+        base_page.merge_page(overlay_page)
+        output.add_page(base_page)
+
+    result = BytesIO()
+    output.write(result)
+    pdf_bytes = result.getvalue()
+    if not pdf_bytes.startswith(b'%PDF-'):
+        raise PDFExportError('Не удалось сформировать PDF.')
+    return pdf_bytes

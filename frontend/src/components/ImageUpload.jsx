@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { generateProjectDoll, uploadProjectAsset } from '../services/api'
+import { generateProjectDoll, removeGeneratedBackground, uploadProjectAsset } from '../services/api'
 
 const ACCEPTED_TYPES = ['image/jpeg', 'image/jpg', 'image/png']
 
@@ -9,11 +9,13 @@ function ImageUpload({
   imageSource,
   sourceImageUrl,
   sourceFilename,
+  generatedAssetId,
   project,
   style,
   onSourceChange,
   onUpload,
   onGenerated,
+  onUploadedBackgroundRemoved,
   onRemove,
 }) {
   const inputRef = useRef(null)
@@ -93,7 +95,7 @@ function ImageUpload({
   }
 
   const handleGenerate = async () => {
-    if (!sourceFilename || generationState === 'loading') return
+    if (!sourceFilename || generationState === 'loading' || generationState === 'removing-background') return
 
     setGenerationState('loading')
     setGenerationError('')
@@ -122,6 +124,36 @@ function ImageUpload({
     )
   }
 
+  const handleRemoveGeneratedBackground = async () => {
+    if (!project || !generatedAssetId || generationState === 'loading' || generationState === 'removing-background') return
+    setGenerationState('removing-background')
+    setGenerationError('')
+    const result = await removeGeneratedBackground(generatedAssetId, project)
+    if (!result.ok) {
+      setGenerationState('error')
+      setGenerationError(result.error)
+      return
+    }
+    setGenerationResult((previous) => previous ? { ...previous, displayUrl: result.data.url } : null)
+    setGenerationState('success')
+    onGenerated(result.data.url, result.data.filename, result.data.id, generatedAssetId)
+  }
+
+  const handleRemoveUploadedBackground = async () => {
+    if (!project || !sourceFilename || uploadState === 'processing' || generationState === 'loading' || generationState === 'removing-background') return
+    setUploadState('processing')
+    setStatusMessage('Удаление фона...')
+    const result = await removeGeneratedBackground(sourceFilename, project)
+    if (!result.ok) {
+      setUploadState('error')
+      setStatusMessage(result.error)
+      return
+    }
+    onUploadedBackgroundRemoved(result.data.url, result.data.filename, result.data.id)
+    setUploadState('success')
+    setStatusMessage('Фон удалён')
+  }
+
   const handleRemove = () => {
     setPreviewImage('')
     setUploadState('idle')
@@ -140,6 +172,7 @@ function ImageUpload({
         <button
           type="button"
           className={imageSource === 'upload' ? 'segmented-button segmented-button--active' : 'segmented-button'}
+          disabled={uploadState === 'processing'}
           onClick={() => onSourceChange('upload')}
         >
           Загрузить
@@ -147,6 +180,7 @@ function ImageUpload({
         <button
           type="button"
           className={imageSource === 'ai' ? 'segmented-button segmented-button--active' : 'segmented-button'}
+          disabled={uploadState === 'processing'}
           onClick={() => onSourceChange('ai')}
         >
           Создать по фото
@@ -154,7 +188,7 @@ function ImageUpload({
       </div>
 
       {imageSource === 'ai' ? (
-        <div className="ai-generation" aria-busy={generationState === 'loading'}>
+        <div className="ai-generation" aria-busy={generationState === 'loading' || generationState === 'removing-background'}>
           {sourceImageUrl ? (
             <div className="media-card ai-generation__source">
               <img src={sourceImageUrl} alt="Исходное фото для генерации" className="media-preview" />
@@ -175,12 +209,24 @@ function ImageUpload({
           <button
             type="button"
             className="ghost-button ai-generation__button"
-            disabled={!sourceFilename || generationState === 'loading'}
+            disabled={!sourceFilename || generationState === 'loading' || generationState === 'removing-background'}
             onClick={handleGenerate}
           >
             {generationState === 'loading' ? 'Создаём иллюстрацию…' : generationResult ? 'Создать ещё раз' : 'Создать иллюстрацию'}
           </button>
 
+          {generatedAssetId ? (
+            <button
+              type="button"
+              className="ghost-button ai-generation__button"
+              disabled={generationState === 'loading' || generationState === 'removing-background'}
+              onClick={handleRemoveGeneratedBackground}
+            >
+              {generationState === 'removing-background' ? 'Удаляем фон…' : 'Удалить фон у результата'}
+            </button>
+          ) : null}
+
+          {generationState === 'removing-background' ? <p className="upload-status upload-status--uploading" role="status">Удаление фона...</p> : null}
           {generationState === 'loading' ? (
             <p className="upload-status upload-status--uploading" role="status">Запрос отправлен. Это может занять до трёх минут.</p>
           ) : null}
@@ -216,16 +262,26 @@ function ImageUpload({
               <div className="media-meta">
                 <span>{fileName || 'Изображение'}</span>
                 <div className="media-actions">
-                  <button type="button" className="text-button" onClick={() => inputRef.current?.click()}>
+                  <button type="button" className="text-button" disabled={uploadState === 'processing'} onClick={() => inputRef.current?.click()}>
                     Заменить
                   </button>
-                  <button type="button" className="text-button text-button--danger" onClick={handleRemove}>
+                  <button type="button" className="text-button text-button--danger" disabled={uploadState === 'processing'} onClick={handleRemove}>
                     Удалить
                   </button>
                 </div>
               </div>
             </div>
           )}
+          {sourceFilename ? (
+            <button
+              type="button"
+              className="ghost-button ai-generation__button"
+              disabled={!project || uploadState === 'uploading' || uploadState === 'processing' || generationState === 'loading' || generationState === 'removing-background'}
+              onClick={handleRemoveUploadedBackground}
+            >
+              {uploadState === 'processing' ? 'Удаляем фон…' : 'Удалить фон у загруженного фото'}
+            </button>
+          ) : null}
           {statusMessage ? <p className={`upload-status upload-status--${uploadState}`}>{statusMessage}</p> : null}
         </div>
       ) : null}

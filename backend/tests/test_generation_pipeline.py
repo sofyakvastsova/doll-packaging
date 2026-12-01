@@ -53,11 +53,23 @@ def test_monster_high_returns_prepared_png(monkeypatch, tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
-def test_bratz_preserves_original_response(monkeypatch, tmp_path):
+def test_bratz_returns_transparent_png_and_preserves_original(monkeypatch, tmp_path):
     source = setup_provider(monkeypatch, tmp_path)
+    monkeypatch.setattr(images, 'initialize_background_removal', lambda: None)
+
+    def remove_background(image):
+        alpha = Image.new('L', image.size)
+        ImageDraw.Draw(alpha).rectangle((30, 20, 69, 119), fill=255)
+        image.putalpha(alpha)
+        return image
+
+    monkeypatch.setattr(background_removal, '_remove_background', remove_background)
     response = TestClient(app).post('/api/images/generate', data={'source_filename': 'source.png', 'style': 'bratz'})
     assert response.status_code == 200
-    assert (tmp_path / response.json()['filename']).read_bytes() == source
+    output = Image.open(tmp_path / response.json()['filename'])
+    assert output.mode == 'RGBA'
+    assert output.getpixel((0, 0))[3] == 0
+    assert any(path.read_bytes() == source for path in tmp_path.iterdir() if path.is_file())
 
 
 def test_model_failure_happens_before_generation(monkeypatch, tmp_path):
