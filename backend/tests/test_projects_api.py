@@ -1,7 +1,9 @@
 from io import BytesIO
 from types import SimpleNamespace
+import asyncio
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
@@ -9,6 +11,7 @@ from app.api import images
 from app.db import database
 from app.main import app
 from app.services import background_removal
+from app.services import generation_worker, project_assets
 from app.storage.local import LocalFileStorage
 
 
@@ -26,6 +29,8 @@ def project_client(tmp_path, monkeypatch):
     database.initialize_database()
     monkeypatch.setattr('app.api.projects.local_storage', LocalFileStorage(tmp_path / 'storage'))
     monkeypatch.setattr('app.api.images.local_storage', LocalFileStorage(tmp_path / 'storage'))
+    monkeypatch.setattr('app.services.project_assets.local_storage', LocalFileStorage(tmp_path / 'storage'))
+    monkeypatch.setattr('app.services.generation_worker.local_storage', LocalFileStorage(tmp_path / 'storage'))
     return TestClient(app)
 
 
@@ -70,14 +75,35 @@ def test_project_generation_creates_task_and_saves_generated_asset(project_clien
         return SimpleNamespace(image_bytes=source, content_type='image/png', model_id='model', resolution='1K',
                                attempts=1, started_at='start', ended_at='end', duration_ms=1)
 
-    monkeypatch.setattr(images, 'generate_doll_illustration', fake_generate)
-    monkeypatch.setattr(images, 'initialize_background_removal', lambda: None)
-    monkeypatch.setattr(images, 'prepare_doll_image', lambda image: SimpleNamespace(png_bytes=image, width=40, height=60))
+    monkeypatch.setattr(generation_worker, 'generate_doll_illustration', fake_generate)
+    monkeypatch.setattr(generation_worker, 'initialize_background_removal', lambda: None)
+    monkeypatch.setattr(project_assets, 'prepare_doll_image', lambda image: SimpleNamespace(png_bytes=image, width=40, height=60))
     response = project_client.post('/api/images/generate', data={
         'source_filename': uploaded['id'], 'style': 'bratz', 'project_id': project_id, 'guest_token': token,
-    })
-    assert response.status_code == 200
-    payload = response.json()
+    }, headers={'Idempotency-Key': 'generation-test-1'})
+    assert response.status_code == 202
+    queued = response.json()
+    assert queued['status'] == 'queued' and queued['queue_position'] == 1
+    duplicate = project_client.post('/api/images/generate', data={
+        'source_filename': uploaded['id'], 'style': 'bratz', 'project_id': project_id, 'guest_token': token,
+    }, headers={'Idempotency-Key': 'generation-test-1'}).json()
+    assert duplicate['task_id'] == queued['task_id'] and duplicate['created'] is False
+    task_url = f"/api/projects/{project_id}/tasks/{queued['task_id']}"
+    assert project_client.get(task_url).status_code == 401
+    assert project_client.get(task_url, headers={'X-Guest-Token': 'wrong'}).status_code == 404
+    assert project_client.delete(
+        f"/api/projects/{project_id}/assets/{uploaded['id']}", headers={'X-Guest-Token': token},
+    ).status_code == 409
+    assert project_client.delete(
+        f'/api/projects/{project_id}', headers={'X-Guest-Token': token},
+    ).status_code == 409
+    task = database.claim_next_task('test-worker')
+    asyncio.run(generation_worker._run_claimed(task, 'test-worker', 3))
+    status = project_client.get(
+        f"/api/projects/{project_id}/tasks/{queued['task_id']}", headers={'X-Guest-Token': token},
+    ).json()
+    payload = status['asset']
+    assert status['status'] == 'completed'
     assert payload['asset_type'] == 'transparent_doll'
     assert project_client.get(payload['url'], headers={'X-Guest-Token': token}).content == source
     snapshot = project_client.get(f'/api/projects/{project_id}', headers={'X-Guest-Token': token}).json()
@@ -97,6 +123,64 @@ def test_project_generation_rejects_missing_asset(project_client):
         'project_id': project['id'], 'guest_token': project['guest_token'],
     })
     assert response.status_code == 404
+
+
+def test_worker_retries_transient_provider_error(project_client, monkeypatch):
+    project = project_client.post('/api/projects', json={'style': 'bratz'}).json()
+    headers = {'X-Guest-Token': project['guest_token']}
+    source = project_client.post(
+        f"/api/projects/{project['id']}/assets", headers=headers,
+        data={'asset_type': 'original_photo'}, files={'file': ('source.png', make_png(), 'image/png')},
+    ).json()
+    queued = project_client.post('/api/images/generate', data={
+        'source_filename': source['id'], 'style': 'bratz', 'project_id': project['id'],
+        'guest_token': project['guest_token'],
+    }).json()
+
+    async def unavailable(*args, **kwargs):
+        raise HTTPException(status_code=429, detail='Временно недоступно.')
+
+    monkeypatch.setattr(generation_worker, 'generate_doll_illustration', unavailable)
+    monkeypatch.setattr(generation_worker, 'initialize_background_removal', lambda: None)
+    claimed = database.claim_next_task('worker')
+    asyncio.run(generation_worker._run_claimed(claimed, 'worker', 3))
+    task = database.get_task(project['id'], queued['task_id'])
+    assert task['status'] == 'queued' and task['attempts'] == 1
+    assert task['error_message'] == 'Временно недоступно.'
+    assert database.claim_next_task('worker') is None
+
+
+def test_worker_reuses_saved_generated_asset_on_recovery(project_client, monkeypatch):
+    project = project_client.post('/api/projects', json={'style': 'bratz'}).json()
+    headers = {'X-Guest-Token': project['guest_token']}
+    source = project_client.post(
+        f"/api/projects/{project['id']}/assets", headers=headers,
+        data={'asset_type': 'original_photo'}, files={'file': ('source.png', make_png(), 'image/png')},
+    ).json()
+    queued = project_client.post('/api/images/generate', data={
+        'source_filename': source['id'], 'style': 'bratz', 'project_id': project['id'],
+        'guest_token': project['guest_token'],
+    }).json()
+    claimed = database.claim_next_task('worker-before-crash', lease_seconds=-1)
+    raw_asset = project_assets.save_project_asset(
+        project['id'], 'generated_doll', make_png(), 'image/png',
+        {'model_id': 'model', 'resolution': '1K'}, generation_task_id=queued['task_id'],
+    )
+
+    async def unexpected_provider_call(*args, **kwargs):
+        raise AssertionError('Saved result must be reused')
+
+    monkeypatch.setattr(generation_worker, 'generate_doll_illustration', unexpected_provider_call)
+    monkeypatch.setattr(generation_worker, 'initialize_background_removal', lambda: None)
+    monkeypatch.setattr(project_assets, 'prepare_doll_image', lambda image: SimpleNamespace(png_bytes=image, width=40, height=60))
+    recovered = database.claim_next_task('worker-after-crash')
+    assert recovered['id'] == claimed['id'] and recovered['attempts'] == 2
+    asyncio.run(generation_worker._run_claimed(recovered, 'worker-after-crash', 3))
+    status = project_client.get(
+        f"/api/projects/{project['id']}/tasks/{queued['task_id']}", headers=headers,
+    ).json()
+    assert status['status'] == 'completed'
+    assert status['generated_asset']['id'] == raw_asset['id']
 
 
 def test_existing_bratz_generation_can_remove_background_without_new_generation(project_client, monkeypatch):
@@ -230,16 +314,23 @@ def test_monster_high_project_tracks_generation_and_background_tasks(project_cli
     def fake_prepare(_image_bytes):
         return SimpleNamespace(png_bytes=generated_bytes, width=40, height=60)
 
-    monkeypatch.setattr(images, 'generate_doll_illustration', fake_generate)
-    monkeypatch.setattr(images, 'initialize_background_removal', lambda: None)
-    monkeypatch.setattr(images, 'prepare_doll_image', fake_prepare)
+    monkeypatch.setattr(generation_worker, 'generate_doll_illustration', fake_generate)
+    monkeypatch.setattr(generation_worker, 'initialize_background_removal', lambda: None)
+    monkeypatch.setattr(project_assets, 'prepare_doll_image', fake_prepare)
     response = project_client.post('/api/images/generate', data={
         'source_filename': uploaded['id'], 'style': 'monster_high', 'project_id': project_id, 'guest_token': token,
-    })
-    assert response.status_code == 200
-    payload = response.json()
+    }, headers={'Idempotency-Key': 'generation-test-monster'})
+    assert response.status_code == 202
+    task = database.claim_next_task('test-worker')
+    asyncio.run(generation_worker._run_claimed(task, 'test-worker', 3))
+    status = project_client.get(
+        f"/api/projects/{project_id}/tasks/{response.json()['task_id']}",
+        headers={'X-Guest-Token': token},
+    ).json()
+    payload = status['asset']
+    assert status['status'] == 'completed'
     assert payload['asset_type'] == 'transparent_doll'
-    assert payload['width'] == 40 and payload['height'] == 60
+    assert status['result']['width'] == 40 and status['result']['height'] == 60
     snapshot = project_client.get(f'/api/projects/{project_id}', headers={'X-Guest-Token': token}).json()
     tasks = {task['task_type']: task for task in snapshot['tasks']}
     assert tasks['doll_generation']['status'] == 'succeeded'

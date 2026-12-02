@@ -1,0 +1,117 @@
+cases:
+  - id: T-01
+    title: Создание куклы и проверка экспорта PDF Bratz
+    scenario_id: S-01
+    feature_ids: [US2, US3, US10]
+    kind: normal
+    method: api
+    preconditions:
+      - Python 3.12 и зависимости backend установлены; тесты используют временную БД и storage.
+      - PhotoPanda и обработка фона в тесте генерации заменены моками.
+    inputs: {Фото: синтетический PNG 40x60, Стиль: bratz, PDF: стандартные тестовые настройки}
+    steps:
+      - action: Из backend запустить тест project generation и тест экспорта Bratz из test_projects_api.py.
+        expected: Создана и завершена задача с доступным прозрачным asset; отдельный тест возвращает PDF из пяти страниц A4.
+    limitations: Это два автоматических API-теста, не единый UI-прогон и не тест реального PhotoPanda; визуальный показ описан в README защиты.
+  - id: T-02
+    title: Генерация с отсутствующим исходным asset
+    scenario_id: S-01
+    feature_ids: [US2, US3]
+    kind: edge
+    method: api
+    risk_ref: Исходный файл отсутствует или не принадлежит проекту.
+    preconditions: [Создан гостевой проект Bratz во временной БД.]
+    inputs: {source_filename: non-existent-asset, style: bratz}
+    steps:
+      - action: Запустить test_project_generation_rejects_missing_asset.
+        expected: API возвращает HTTP 404.
+  - id: T-03
+    title: R1 — недоступная конфигурация AI и запасной путь
+    scenario_id: S-01
+    feature_ids: [US3, US11]
+    kind: risk
+    method: api
+    risk_ref: R1 — недоступность AI-сервиса или невозможность обращения к нему.
+    preconditions: [Тесты запускаются из backend с моками HTTP и модели удаления фона.]
+    inputs: {API key: пустой, Резервное изображение: синтетический PNG}
+    steps:
+      - action: Запустить test_missing_photo_panda_key_fails_without_request и test_uploaded_photo_can_remove_background_without_changing_original.
+        expected: При отсутствии ключа генерация завершается ошибкой без запроса; загруженное изображение обрабатывается отдельно, оригинал сохраняется.
+    limitations: Две независимые проверки; недоступность PhotoPanda из РФ и ручное использование редактора этим тестом не измерялись.
+  - id: T-04
+    title: Повтор проверки восстановления очереди
+    scenario_id: S-01
+    feature_ids: [US3]
+    kind: retest
+    method: automated
+    risk_ref: Потеря worker при обработке задачи.
+    preconditions: [Создана отдельная временная SQLite и одна задача на синтетический asset.]
+    inputs: {Количество задач: 1, Максимум попыток: 2, Первый lease: просрочен}
+    steps:
+      - action: Дважды последовательно запустить test_expired_lease_is_requeued_and_attempt_count_is_bounded.
+        expected: Оба раза задача повторно захватывается, а после исчерпания попыток получает failed.
+    limitations: Оба запуска выполнены одним исполнителем после исправления; для требуемого критерия повтор должен выполнить другой участник либо нужно зафиксировать результат до и после исправления.
+  - id: T-05
+    title: Сквозной показ по двум фото в браузере
+    scenario_id: S-01
+    feature_ids: [US1, US2, US3, US4, US5, US6, US10, US11]
+    kind: normal
+    method: ui
+    preconditions: [Работают API и worker, PhotoPanda настроен, подготовлены два фото и два профиля браузера.]
+    inputs: {Первый прогон: фото A и Bratz, Второй прогон: фото B и Monster High}
+    steps:
+      - action: Выполнить оба прогона и резервный путь по README защиты.
+        expected: Оба проекта отображают свои данные; открываются PDF на 5 и 4 страницах A4.
+    limitations: Требуется выполнить и зафиксировать на сдаваемом коммите; фото и PDF не включены в репозиторий.
+runs:
+  - id: R-01
+    case_id: T-01
+    date: '2026-12-02'
+    build: 'рабочее дерево поверх ad06d9c602f6829b3587f829f872a94b28d98a9c; есть незакоммиченные изменения'
+    environment: macOS, Python 3.12, pytest, временная SQLite, моки PhotoPanda и rembg
+    status: pass
+    actual: Два указанных API-теста прошли; генерация с моками и PDF Bratz проверялись отдельно.
+    evidence:
+      - {label: Тест генерации и PDF, ref: ../../../backend/tests/test_projects_api.py}
+      - {label: Команды и вывод, ref: evidence/automated-runs.md}
+  - id: R-02
+    case_id: T-02
+    date: '2026-12-02'
+    build: 'рабочее дерево поверх ad06d9c602f6829b3587f829f872a94b28d98a9c; есть незакоммиченные изменения'
+    environment: macOS, Python 3.12, pytest, временная SQLite
+    status: pass
+    actual: Запрос с отсутствующим asset вернул HTTP 404.
+    evidence:
+      - {label: Тест пограничного случая, ref: ../../../backend/tests/test_projects_api.py}
+      - {label: Команды и вывод, ref: evidence/automated-runs.md}
+  - id: R-03
+    case_id: T-03
+    date: '2026-12-02'
+    build: 'рабочее дерево поверх ad06d9c602f6829b3587f829f872a94b28d98a9c; есть незакоммиченные изменения'
+    environment: macOS, Python 3.12, pytest, моки сети и обработки
+    status: pass
+    actual: Оба независимых теста прошли; реальный сбой провайдера не воспроизводился.
+    evidence:
+      - {label: Тест AI-конфигурации, ref: ../../../backend/tests/test_image_generation.py}
+      - {label: Тест резервного пути, ref: ../../../backend/tests/test_projects_api.py}
+      - {label: Команды и вывод, ref: evidence/automated-runs.md}
+  - id: R-04
+    case_id: T-04
+    date: '2026-12-02'
+    build: 'рабочее дерево поверх ad06d9c602f6829b3587f829f872a94b28d98a9c; есть незакоммиченные изменения'
+    environment: macOS, Python 3.12, pytest, временная SQLite
+    status: pass
+    actual: Первый прогон теста восстановления прошёл в составе набора из шести тестов.
+    evidence:
+      - {label: Тест восстановления lease, ref: ../../../backend/tests/test_generation_queue.py}
+      - {label: Команды и вывод двух прогонов, ref: evidence/automated-runs.md}
+  - id: R-05
+    case_id: T-04
+    date: '2026-12-02'
+    build: 'рабочее дерево поверх ad06d9c602f6829b3587f829f872a94b28d98a9c; есть незакоммиченные изменения'
+    environment: macOS, Python 3.12, pytest, временная SQLite
+    status: pass
+    actual: Повторный запуск того же теста с теми же данными прошёл отдельно; исполнитель не менялся.
+    evidence:
+      - {label: Тест восстановления lease, ref: ../../../backend/tests/test_generation_queue.py}
+      - {label: Команды и вывод двух прогонов, ref: evidence/automated-runs.md}

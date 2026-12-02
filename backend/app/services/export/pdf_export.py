@@ -56,7 +56,7 @@ def export_snapshot_hash(snapshot: dict) -> str:
             template_versions.append((filename, hashlib.sha256(template_path.read_bytes()).hexdigest()))
 
     payload = {
-        'renderer_version': 'bratz-description-vector-v2',
+        'renderer_version': 'bratz-background-aligned-v22',
         'style': style,
         'template_id': snapshot.get('template_id'),
         'settings': settings,
@@ -235,6 +235,87 @@ def _lobster_description_text(description: str, left: float, top: float, width: 
     return f'{style}{"".join(text_elements)}'
 
 
+PIRATA_FONT = BACKEND_ROOT / 'assets' / 'fonts' / 'PirataOne-Regular.woff'
+
+
+def _pirata_text_svg(text: str, left: float, top: float, width: float, height: float, font_size: int, latin_only: bool = True, centered: bool = False) -> str:
+    if not text or not PIRATA_FONT.is_file():
+        return ''
+    if latin_only:
+        text = ''.join(ch for ch in text if ch.isascii() and (ch.isalnum() or ch in " ,.!?' -\t\n"))
+
+    font = TTFont(str(PIRATA_FONT))
+    cmap = font.getBestCmap()
+    glyph_set = font.getGlyphSet()
+    hmtx = font['hmtx'].metrics
+    units = font['head'].unitsPerEm
+    size = font_size * PAGE_WIDTH / 311
+    scale = size / units
+    line_height = size * 1.15
+
+    def wrap_line(source_line: str) -> list[str]:
+        words = source_line.replace('\t', '    ').split()
+        if not words:
+            return ['']
+        wrapped = []
+        line = ''
+        for word in words:
+            candidate = f'{line} {word}'.strip()
+            candidate_width = sum(hmtx[cmap.get(ord(ch), '.notdef')][0] for ch in candidate) * scale
+            if candidate_width <= width:
+                line = candidate
+            else:
+                if line:
+                    wrapped.append(line)
+                line = word
+        if line:
+            wrapped.append(line)
+        return wrapped
+
+    lines = [line for source_line in text.replace('\r', '').split('\n') for line in wrap_line(source_line)]
+    lines = lines[:max(1, int(height / line_height))]
+    path_groups = []
+    for line_index, line in enumerate(lines):
+        glyph_names = [cmap.get(ord(ch), '.notdef') for ch in line]
+        line_width = sum(hmtx[glyph_name][0] for glyph_name in glyph_names) * scale
+        cursor = (width - line_width) / 2 if centered else 0
+        baseline = top + size * 0.88 + line_index * line_height
+        for glyph_name in glyph_names:
+            glyph = glyph_set[glyph_name]
+            pen = SVGPathPen(glyph_set)
+            glyph.draw(pen)
+            path = pen.getCommands()
+            if path:
+                path_groups.append(
+                    f'<path d="{path}" transform="translate({left + cursor:.3f} {baseline:.3f}) '
+                    f'scale({scale:.7f} {-scale:.7f})"/>'
+                )
+            cursor += hmtx[glyph_name][0] * scale
+    return f'<g fill="white" stroke="none">{"".join(path_groups)}</g>'
+
+MONSTER_LOGO_1_TEMPLATE = PROJECT_ROOT / 'templates' / 'monster-high' / 'Monster-High-Logo.png'
+MONSTER_LOGO_2_TEMPLATE = PROJECT_ROOT / 'templates' / 'monster-high' / 'Monster-high-logo2.png'
+
+
+def _png_logo_svg(path: Path, left: float, top: float, width: float, height: float, rotate_deg: float = 0) -> str:
+    if not path.is_file():
+        return ''
+    image = Image.open(path).convert('RGBA')
+    encoded = base64.b64encode(path.read_bytes()).decode('ascii')
+    scale = min(width / image.width, height / image.height)
+    rendered_width = image.width * scale
+    rendered_height = image.height * scale
+    left += (width - rendered_width) / 2
+    top += (height - rendered_height) / 2
+    markup = (f'<image x="{left:.3f}" y="{top:.3f}" width="{rendered_width:.3f}" height="{rendered_height:.3f}" '
+              f'preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,{encoded}"/>')
+    if rotate_deg:
+        cx = left + rendered_width / 2
+        cy = top + rendered_height / 2
+        markup = f'<g transform="rotate({rotate_deg:.1f} {cx:.3f} {cy:.3f})">{markup}</g>'
+    return markup
+
+
 def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, settings: dict) -> bytes:
     parts = []
     if doll_bytes:
@@ -245,6 +326,20 @@ def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, se
                 parts.append(_bratz_half_doll_svg(doll_bytes))
             else:
                 parts.append(_png_image_svg(doll_bytes, 190.4, 210.7, 417, 589))
+    if style == 'monster_high':
+        monster_name = settings.get('dollName', '')
+        if not isinstance(monster_name, str):
+            monster_name = ''
+        monster_name = ''.join(ch for ch in monster_name if ch.isascii() and (ch.isalnum() or ch in " ,.!?' -"))
+        if index == 0:
+            parts.append(_pirata_text_svg(monster_name, 595 * 0.26, 842 * 0.84, 595 * 0.20, 842 * 0.04, 12, True, centered=True))
+        elif index == 1:
+            parts.append(_pirata_text_svg(monster_name, 595 * 0.08, 842 * 0.215, 595 * 0.26, 842 * 0.16, 12, True, centered=True))
+        if index == 1:
+            monster_description = settings.get('description', '')
+            if isinstance(monster_description, str):
+                parts.append(_pirata_text_svg(monster_description, 595 * 0.10, 842 * 0.30, 595 * 0.40, 842 * 0.26, 6, True))
+
     if style == 'bratz' and index == 1:
         bratz_colors = settings.get('bratzColors') if isinstance(settings.get('bratzColors'), dict) else {}
         text_color = bratz_colors.get('text', '#8D3A95')
@@ -254,6 +349,14 @@ def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, se
         description = settings.get('description', '')
         if isinstance(description, str) and description.strip():
             parts.append(_lobster_description_text(description, 59.5, 292.06, 196.35, 252.6, text_color))
+    elif style == 'monster_high':
+        if index == 0:
+            parts.append(_png_logo_svg(MONSTER_LOGO_1_TEMPLATE, 595 * 0.80, 842 * 0.27, 595 * 0.15, 842 * 0.45))
+        elif index == 1:
+            parts.append(_png_logo_svg(MONSTER_LOGO_1_TEMPLATE, 595 * 0.45, 842 * -0.15, 595 * 0.15, 842 * 0.45, -90))
+            parts.append(_png_logo_svg(MONSTER_LOGO_2_TEMPLATE, 595 * 0.37, 842 * 0.81, 595 * 0.26, 842 * 0.16))
+        elif index == 2:
+            parts.append(_png_logo_svg(MONSTER_LOGO_1_TEMPLATE, 595 * 0.20, 842 * 0.05, 595 * 0.15, 842 * 0.55))
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="595" height="842" viewBox="0 0 595 842">{"".join(parts)}</svg>'
     return cairosvg.svg2pdf(bytestring=svg.encode('utf-8'), output_width=595, output_height=842)
 
@@ -261,11 +364,10 @@ def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, se
 def _bratz_half_doll_svg(doll_bytes: bytes) -> str:
     image = Image.open(BytesIO(doll_bytes)).convert('RGBA')
     left = 595 * 0.62
-    top = 842 * 0.71
     width = 595 * 0.30
     natural_height = width * image.height / image.width
     visible_height = natural_height / 2
-    clip_bottom = min(top + visible_height, 842)
+    top = 829 - visible_height
     encoded = base64.b64encode(doll_bytes).decode('ascii')
     markup = (
         f'<image x="{left:.3f}" y="{top:.3f}" width="{width:.3f}" height="{natural_height:.3f}" '
@@ -273,9 +375,75 @@ def _bratz_half_doll_svg(doll_bytes: bytes) -> str:
     )
     return (
         f'<clipPath id="dollClip"><rect x="{left:.3f}" y="{top:.3f}" '
-        f'width="{width:.3f}" height="{clip_bottom - top:.3f}"/></clipPath>'
+        f'width="{width:.3f}" height="{visible_height:.3f}"/></clipPath>'
         f'<g clip-path="url(#dollClip)">{markup}</g>'
     )
+
+
+def _pirata_text_paths(
+    text: str,
+    left: float,
+    top: float,
+    width: float,
+    height: float,
+    font_size: float,
+    *,
+    centered: bool = False,
+) -> str:
+    font_path = BACKEND_ROOT / 'assets' / 'fonts' / 'PirataOne-Regular.woff'
+    if not text or not font_path.is_file():
+        return ''
+
+    text = ''.join(ch for ch in text if ch.isascii() and (ch.isalnum() or ch in " ,.!?' -\t\n"))
+    font = TTFont(str(font_path))
+    cmap = font.getBestCmap()
+    glyph_set = font.getGlyphSet()
+    advances = font['hmtx'].metrics
+    units = font['head'].unitsPerEm
+    scale = font_size / units
+    line_height = font_size * 1.15
+
+    def wrapped_lines(source_line: str) -> list[str]:
+        words = source_line.replace('\t', '    ').split()
+        if not words:
+            return ['']
+        lines: list[str] = []
+        line = ''
+        for word in words:
+            candidate = f'{line} {word}'.strip()
+            candidate_width = sum(advances[cmap.get(ord(char), '.notdef')][0] for char in candidate) * scale
+            if candidate_width <= width:
+                line = candidate
+            else:
+                if line:
+                    lines.append(line)
+                line = word
+        if line:
+            lines.append(line)
+        return lines
+
+    lines = [line for source_line in text.replace('\r', '').split('\n') for line in wrapped_lines(source_line)]
+    lines = lines[:max(1, int(height / line_height))]
+    path_groups = []
+
+    for line_index, line in enumerate(lines):
+        glyph_names = [cmap.get(ord(char), '.notdef') for char in line]
+        line_width = sum(advances[glyph_name][0] for glyph_name in glyph_names) * scale
+        cursor = (width - line_width) / 2 if centered else 0
+        baseline = top + font_size * 0.88 + line_index * line_height
+        for glyph_name in glyph_names:
+            glyph = glyph_set[glyph_name]
+            pen = SVGPathPen(glyph_set)
+            glyph.draw(pen)
+            path = pen.getCommands()
+            if path:
+                path_groups.append(
+                    f'<path d="{path}" transform="translate({left + cursor:.3f} {baseline:.3f}) '
+                    f'scale({scale:.7f} {-scale:.7f})"/>'
+                )
+            cursor += advances[glyph_name][0] * scale
+
+    return f'<g fill="white" stroke="none">{"".join(path_groups)}</g>'
 
 
 def build_pdf(snapshot: dict, transparent_doll_bytes: bytes | None) -> bytes:

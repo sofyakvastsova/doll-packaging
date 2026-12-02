@@ -52,6 +52,31 @@ def get_project(project_id: str, x_guest_token: str | None = Header(default=None
     return database.project_snapshot(project_id)
 
 
+@router.get('/{project_id}/tasks/{task_id}')
+def get_project_task(project_id: str, task_id: str, x_guest_token: str | None = Header(default=None)):
+    _authorized_project(project_id, x_guest_token)
+    task = database.get_task(project_id, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail='Задача проекта не найдена.')
+    status = {'queued': 'queued', 'running': 'processing', 'succeeded': 'completed', 'failed': 'failed', 'cancelled': 'failed'}[task['status']]
+    result = json.loads(task.get('result_json') or '{}')
+    output_asset = database.get_task_asset(task_id, 'transparent_doll')
+    if output_asset is None and task.get('output_asset_id'):
+        output_asset = database.get_asset(project_id, task['output_asset_id'])
+    generated_asset = database.get_task_asset(task_id, 'generated_doll')
+    return {
+        'task_id': task_id,
+        'status': status,
+        'queue_position': database.task_queue_position(task),
+        'attempts': task['attempts'],
+        'error_message': task['error_message'],
+        'result': result,
+        'asset': database.asset_response(output_asset) if output_asset else None,
+        'generated_asset': database.asset_response(generated_asset) if generated_asset else None,
+        'updated_at': task.get('finished_at') or task.get('started_at') or task['created_at'],
+    }
+
+
 @router.patch('/{project_id}')
 def patch_project(project_id: str, payload: ProjectUpdate, x_guest_token: str | None = Header(default=None)):
     _authorized_project(project_id, x_guest_token)
@@ -71,7 +96,11 @@ def patch_project(project_id: str, payload: ProjectUpdate, x_guest_token: str | 
 def remove_project(project_id: str, x_guest_token: str | None = Header(default=None)):
     _authorized_project(project_id, x_guest_token)
     with local_storage.exclusive_lock():
-        for storage_key in database.delete_project(project_id):
+        try:
+            storage_keys = database.delete_project(project_id)
+        except database.ActiveTaskConflict as error:
+            raise HTTPException(status_code=409, detail='Нельзя удалить проект, пока выполняются задачи.') from error
+        for storage_key in storage_keys:
             local_storage.delete(storage_key)
     return Response(status_code=204)
 
@@ -146,7 +175,10 @@ def get_project_asset(project_id: str, asset_id: str, x_guest_token: str | None 
 def remove_project_asset(project_id: str, asset_id: str, x_guest_token: str | None = Header(default=None)):
     _authorized_project(project_id, x_guest_token)
     with local_storage.exclusive_lock():
-        storage_key = database.delete_asset(project_id, asset_id)
+        try:
+            storage_key = database.delete_asset(project_id, asset_id)
+        except database.ActiveTaskConflict as error:
+            raise HTTPException(status_code=409, detail='Файл используется активной задачей.') from error
         if storage_key is None:
             raise HTTPException(status_code=404, detail='Файл проекта не найден.')
         local_storage.delete(storage_key)

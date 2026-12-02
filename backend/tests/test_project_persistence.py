@@ -49,7 +49,8 @@ def test_foreign_keys_and_project_cascade(test_database):
             connection.execute(
                 "INSERT INTO assets(id, project_id, asset_type, storage_key, mime_type, size_bytes, created_at) VALUES ('bad', 'missing', 'original_photo', 'projects/missing/x.png', 'image/png', 1, 'now')"
             )
-    database.create_task(project['id'], 'pdf_export')
+    task = database.create_task(project['id'], 'pdf_export')
+    database.finish_task(task['id'], status='succeeded')
     database.delete_project(project['id'])
     with database.connect() as connection:
         assert connection.execute('SELECT COUNT(*) FROM generation_tasks WHERE project_id=?', (project['id'],)).fetchone()[0] == 0
@@ -88,4 +89,4 @@ def test_failed_migration_rolls_back_schema_and_version(test_database, monkeypat
         database.initialize_database()
     with database.connect() as connection:
         assert connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='partial_table'").fetchone() is None
-        assert connection.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == 2
+        assert connection.execute('SELECT MAX(version) FROM schema_migrations').fetchone()[0] == len(database.MIGRATIONS) - 1

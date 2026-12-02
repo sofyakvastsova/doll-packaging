@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import '@fontsource/lobster/latin-400.css'
+import '@fontsource/pirata-one/latin-400.css'
 import { createMonsterHighSvg, monsterHighSheets } from '../data/monsterHighPalette'
 import { createBratzSvg } from '../data/bratzPalette'
 import bratzSheet20 from '../../../templates/bratz/A4 - 20.svg?url'
@@ -7,6 +8,8 @@ import bratzSheet21 from '../../../templates/bratz/A4 - 21.svg?url'
 import bratzSheet24 from '../../../templates/bratz/A4 - 24.svg?url'
 import bratzSheet25 from '../../../templates/bratz/A4 - 25.svg?url'
 import bratzBlister from '../../../templates/bratz/блитсер.svg?url'
+import monsterHighLogo1 from '../../../templates/monster-high/Monster-High-Logo.png'
+import monsterHighLogo2 from '../../../templates/monster-high/Monster-high-logo2.png'
 
 const bratzSheets = [
   { name: 'Лист 1', id: 'sheet20', url: bratzSheet20 },
@@ -117,6 +120,26 @@ function PackagePreview({
                 <div className="monster-high-sheet">
                   <div className="monster-high-template" dangerouslySetInnerHTML={{ __html: createMonsterHighSvg(source, accentColor) }} />
                   {index === 1 && dollImage ? <img src={dollImage} alt="Кукла" className="monster-high-doll" /> : null}
+                  {index === 0 ? <div className="monster-high-name-area monster-high-name-area--sheet-1" aria-label="Область имени на листе 1" /> : null}
+                  {index === 1 ? <div className="monster-high-name-area monster-high-name-area--sheet-2" aria-label="Область имени на листе 2" /> : null}
+                  {index === 1 ? <div className="monster-high-description-area" aria-label="Область описания на листе 2" /> : null}
+                  {(index === 0 || index === 1 || index === 2) && (
+                    <div className="monster-high-logo-overlay">
+                      {index === 0 ? <img src={monsterHighLogo1} alt="Логотип Monster High" className="monster-high-logo monster-high-logo--sheet-1" /> : null}
+                      {index === 2 ? <img src={monsterHighLogo1} alt="Логотип Monster High" className="monster-high-logo monster-high-logo--sheet-3" /> : null}
+                      {index === 1 ? <img src={monsterHighLogo1} alt="Логотип Monster High" className="monster-high-logo monster-high-logo--sheet-2" /> : null}
+                      {index === 1 ? <img src={monsterHighLogo2} alt="Логотип Monster High 2" className="monster-high-logo monster-high-logo--sheet-2-bottom" /> : null}
+                    </div>
+                  )}
+                  {index === 0 && dollName ? (
+                    <div className="monster-high-name-text monster-high-name-text--sheet-1">{dollName.replace(/[^a-zA-Z ]/g, '').trim()}</div>
+                  ) : null}
+                  {index === 1 && dollName ? (
+                    <div className="monster-high-name-text monster-high-name-text--sheet-2">{dollName.replace(/[^a-zA-Z ]/g, '').trim()}</div>
+                  ) : null}
+                  {index === 1 && description ? (
+                    <div className="monster-high-description-text">{description.replace(/[^a-zA-Z0-9 ,.!?'\-\n\t]/g, ' ').replace(/\t/g, '    ')}</div>
+                  ) : null}
                 </div>
                 <figcaption>Лист {index + 1}</figcaption>
               </figure>

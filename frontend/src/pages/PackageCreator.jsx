@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import PackagingTypeSelector from '../components/PackagingTypeSelector'
 import ImageUpload from '../components/ImageUpload'
 import BratzColorPanel from '../components/BratzColorPanel'
-import LogoUpload from '../components/LogoUpload'
 import TextForm from '../components/TextForm'
 import PackagePreview from '../components/PackagePreview'
 import ServerStatus from '../components/ServerStatus'
@@ -13,6 +12,8 @@ import { DEFAULT_BRATZ_COLORS } from '../data/bratzPalette'
 
 const defaultOuter = outerBackgrounds[0]
 const defaultInner = innerBackgrounds[0]
+const defaultDollName = 'Sofya'
+const defaultDescription = 'A doll created from a photo and styled in a retro package.'
 
 function PackageCreator() {
   const [packagingType, setPackagingType] = useState('monster-high')
@@ -24,10 +25,8 @@ function PackageCreator() {
   const [imageSource, setImageSource] = useState('upload')
   const [outerBackground, setOuterBackground] = useState({ kind: 'preset', value: defaultOuter.value, id: defaultOuter.id })
   const [innerBackground, setInnerBackground] = useState({ kind: 'preset', value: defaultInner.value, id: defaultInner.id })
-  const [logo, setLogo] = useState('')
-  const [logoName, setLogoName] = useState('')
-  const [dollName, setDollName] = useState('Софья')
-  const [description, setDescription] = useState('Кукла создана по фотографии и оформлена в стильный ретро-пакет.')
+  const [dollName, setDollName] = useState(defaultDollName)
+  const [description, setDescription] = useState(defaultDescription)
   const [serverStatus, setServerStatus] = useState({ ok: false, checked: false })
   const [generateState, setGenerateState] = useState('')
   const [project, setProject] = useState(null)
@@ -35,7 +34,6 @@ function PackageCreator() {
   const [sourceAssetId, setSourceAssetId] = useState('')
   const [dollAssetId, setDollAssetId] = useState('')
   const [generatedAssetId, setGeneratedAssetId] = useState('')
-  const [logoAssetId, setLogoAssetId] = useState('')
   const [outerBackgroundAssetId, setOuterBackgroundAssetId] = useState('')
   const [innerBackgroundAssetId, setInnerBackgroundAssetId] = useState('')
   const [isDownloading, setIsDownloading] = useState(false)
@@ -83,8 +81,14 @@ function PackageCreator() {
         setInnerBackground({ ...settings.innerBackground, value: loaded.innerBackgroundUrl || settings.innerBackground.value })
         setInnerBackgroundAssetId(loaded.innerBackgroundAsset?.id || settings.innerBackground.assetId || '')
       }
-      if (settings.dollName) setDollName(settings.dollName)
-      if (settings.description) setDescription(settings.description)
+      if (typeof settings.dollName === 'string') {
+        setDollName(settings.dollName === 'Софья' ? defaultDollName : settings.dollName)
+      }
+      if (typeof settings.description === 'string') {
+        setDescription(settings.description === 'Кукла создана по фотографии и оформлена в стильный ретро-пакет.'
+          ? defaultDescription
+          : settings.description)
+      }
       if (loaded.sourceAsset) {
         setSourceAssetId(loaded.sourceAsset.id)
         setUploadedPhoto({ url: loaded.sourcePhotoUrl, filename: loaded.sourceAsset.id })
@@ -99,11 +103,6 @@ function PackageCreator() {
         setDollImageName(loaded.dollAsset.metadata?.original_name || loaded.dollAsset.id)
       }
       if (loaded.generatedAsset) setGeneratedAssetId(loaded.generatedAsset.id)
-      if (loaded.logoAsset) {
-        setLogoAssetId(loaded.logoAsset.id)
-        setLogo(loaded.logoUrl)
-        setLogoName(loaded.logoAsset.metadata?.original_name || loaded.logoAsset.id)
-      }
     }).catch((error) => {
       if (active) setProjectError(error.message)
     })
@@ -136,7 +135,6 @@ function PackageCreator() {
         sourceAssetId,
         dollAssetId,
         generatedAssetId,
-        logoAssetId,
         outerBackgroundAssetId,
         innerBackgroundAssetId,
       },
@@ -148,11 +146,7 @@ function PackageCreator() {
         .catch((error) => setProjectError(error.message))
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [project, packagingType, accentColor, bratzColors, imageSource, outerBackground, innerBackground, dollName, description, sourceAssetId, dollAssetId, generatedAssetId, logoAssetId, outerBackgroundAssetId, innerBackgroundAssetId])
-
-  const handleGenerate = () => {
-    setGenerateState('Данные готовы к формированию')
-  }
+  }, [project, packagingType, accentColor, bratzColors, imageSource, outerBackground, innerBackground, dollName, description, sourceAssetId, dollAssetId, generatedAssetId, outerBackgroundAssetId, innerBackgroundAssetId])
 
   const handleDownload = async () => {
     if (!project || isDownloading) return
@@ -186,7 +180,6 @@ function PackageCreator() {
             dollImage={dollImage}
             outerBackground={outerBackground}
             innerBackground={innerBackground}
-            logo={logo}
             dollName={dollName}
             description={description}
           />
@@ -259,23 +252,6 @@ function PackageCreator() {
             }}
           />
 
-          <LogoUpload
-            value={logo}
-            fileName={logoName}
-            project={project}
-            onUpload={(url, fileName, assetId) => {
-              setLogo(url)
-              setLogoName(fileName)
-              if (assetId) setLogoAssetId(assetId)
-            }}
-            onRemove={() => {
-              deleteProjectAsset(logoAssetId, project).catch((error) => setProjectError(error.message))
-              setLogo('')
-              setLogoName('')
-              setLogoAssetId('')
-            }}
-          />
-
           <TextForm
             dollName={dollName}
             description={description}
@@ -287,9 +263,6 @@ function PackageCreator() {
 
           <div className="toolbar">
             <ServerStatus status={serverStatus} />
-            <button type="button" className="submit-button" disabled={!project} onClick={handleGenerate}>
-              Сформировать упаковку
-            </button>
             <button type="button" className="submit-button" disabled={!project || isDownloading} onClick={handleDownload}>
               {isDownloading ? 'Формирование PDF…' : 'Скачать PDF'}
             </button>

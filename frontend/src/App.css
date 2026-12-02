@@ -566,9 +566,10 @@
 .bratz-doll-half {
   position: absolute;
   left: 62%;
-  top: 71%;
+  bottom: calc(100% * 13 / 842);
   width: 30%;
   height: auto;
+  transform: translateY(50%);
   clip-path: inset(0 0 50% 0);
   pointer-events: none;
 }
@@ -793,6 +794,113 @@
   color: #756b78;
   font-size: 0.92rem;
   text-align: center;
+}
+
+.monster-high-name-text,
+.monster-high-description-text {
+  position: absolute;
+  margin: 0;
+  color: #fff;
+  font-family: 'Pirata One', serif;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.monster-high-name-text--sheet-1 {
+  left: 26%;
+  top: 84%;
+  width: 20%;
+  height: 4%;
+  font-size: 12px;
+  line-height: 1;
+  text-align: center;
+}
+
+.monster-high-name-text--sheet-2 {
+  left: 8%;
+  top: 21.5%;
+  width: 26%;
+  height: 16%;
+  font-size: 12px;
+  line-height: 1;
+  text-align: center;
+}
+
+.monster-high-description-text {
+  left: 10%;
+  top: 30%;
+  width: 40%;
+  height: 26%;
+  font-size: 6px;
+  line-height: 1.15;
+}
+
+.monster-high-logo {
+  position: absolute;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.monster-high-logo--sheet-1 {
+  left: 80%;
+  top: 27%;
+  width: 17%;
+  height: 45%;
+}
+
+.monster-high-logo--sheet-2 {
+  left: 45%;
+  top: -15%;
+  width: 15%;
+  height: 45%;
+  transform: rotate(-90deg);
+  transform-origin: center;
+}
+
+.monster-high-logo--sheet-3 {
+  left: 20%;
+  top: 5%;
+  width: 15%;
+  height: 55%;
+}
+
+.monster-high-logo--sheet-2-bottom {
+  left: 37%;
+  top: 81%;
+  width: 26%;
+  height: 16%;
+}
+
+.monster-high-name-area,
+.monster-high-description-area {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.monster-high-name-area--sheet-1 {
+  left: 26%;
+  top: 84%;
+  width: 20%;
+  height: 4%;
+}
+
+.monster-high-name-area--sheet-2 {
+  left: 10%;
+  top: 22%;
+  width: 25%;
+  height: 4%;
+}
+
+.monster-high-description-area {
+  left: 10%;
+  top: 30%;
+  width: 40%;
+  height: 26%;
 }
 
 @media (max-width: 900px) {

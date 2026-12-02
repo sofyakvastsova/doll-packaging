@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { generateProjectDoll, removeGeneratedBackground, uploadProjectAsset } from '../services/api'
+import { generateProjectDoll, getProjectTask, removeGeneratedBackground, uploadProjectAsset } from '../services/api'
 
 const ACCEPTED_TYPES = ['image/jpeg', 'image/jpg', 'image/png']
 
@@ -25,6 +25,73 @@ function ImageUpload({
   const [generationState, setGenerationState] = useState('idle')
   const [generationError, setGenerationError] = useState('')
   const [generationResult, setGenerationResult] = useState(null)
+  const [generationTaskId, setGenerationTaskId] = useState('')
+  const [generationQueueStatus, setGenerationQueueStatus] = useState('')
+  const [generationQueuePosition, setGenerationQueuePosition] = useState(null)
+  const requestKeyRef = useRef('')
+  const seenTaskIdsRef = useRef(new Set())
+
+  useEffect(() => {
+    if (!project || generationTaskId) return
+    const activeTask = [...(project.tasks || [])].reverse().find((task) => (
+      task.task_type === 'doll_generation'
+      && task.input_asset_id === sourceFilename
+      && ['queued', 'running'].includes(task.status)
+      && !seenTaskIdsRef.current.has(task.id)
+    ))
+    if (activeTask) {
+      seenTaskIdsRef.current.add(activeTask.id)
+      setGenerationTaskId(activeTask.id)
+      setGenerationState('loading')
+      setGenerationQueueStatus(activeTask.status === 'running' ? 'processing' : 'queued')
+    }
+  }, [project, sourceFilename, generationTaskId])
+
+  useEffect(() => {
+    if (!project || !generationTaskId) return undefined
+    let active = true
+    let timer
+    const poll = async () => {
+      const response = await getProjectTask(generationTaskId, project)
+      if (!active) return
+      if (!response.ok) {
+        if (response.status === 0 || response.status >= 500) {
+          setGenerationError('Связь с сервером временно потеряна. Статус задачи будет обновлён автоматически.')
+          timer = window.setTimeout(poll, 2500)
+          return
+        }
+        setGenerationError(response.error)
+        setGenerationState('error')
+        setGenerationTaskId('')
+        return
+      }
+      setGenerationError('')
+      const task = response.data
+      setGenerationQueueStatus(task.status)
+      setGenerationQueuePosition(task.queue_position)
+      if (task.status === 'completed') {
+        setGenerationResult({ ...task, displayUrl: task.url })
+        setGenerationState('success')
+        setGenerationTaskId('')
+        requestKeyRef.current = ''
+        onGenerated(task.url, task.filename, task.id, task.generated_asset?.id || null)
+        return
+      }
+      if (task.status === 'failed') {
+        setGenerationError(task.error_message || 'Не удалось создать иллюстрацию. Запустите генерацию ещё раз.')
+        setGenerationState('error')
+        setGenerationTaskId('')
+        requestKeyRef.current = ''
+        return
+      }
+      timer = window.setTimeout(poll, 1800)
+    }
+    poll()
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [project, generationTaskId, onGenerated])
 
   useEffect(() => {
     if (value) {
@@ -41,6 +108,12 @@ function ImageUpload({
   const handleFileChange = async (event) => {
     const file = event.target.files?.[0]
     if (!file) {
+      return
+    }
+    if (generationTaskId || generationState === 'loading') {
+      setUploadState('error')
+      setStatusMessage('Дождитесь завершения генерации, прежде чем заменять исходное фото.')
+      event.target.value = ''
       return
     }
     if (!project) {
@@ -105,23 +178,25 @@ function ImageUpload({
       setGenerationError('Проект ещё загружается. Попробуйте позже.')
       return
     }
-    const result = await generateProjectDoll(sourceFilename, style, project)
+    requestKeyRef.current ||= crypto.randomUUID()
+    const result = await generateProjectDoll(sourceFilename, style, project, requestKeyRef.current)
 
     if (!result.ok) {
       setGenerationState('error')
       setGenerationError(result.error)
       return
     }
-
-    const generatedUrl = project ? result.data.url : new URL(result.data.url, 'http://localhost:8000').toString()
-    setGenerationResult({ ...result.data, displayUrl: generatedUrl })
-    setGenerationState('success')
-    onGenerated(
-      generatedUrl,
-      result.data.filename,
-      project ? result.data.id : null,
-      project ? result.data.generated_asset?.id : null,
-    )
+    requestKeyRef.current = ''
+    if (result.data.status === 'completed' && result.data.url) {
+      setGenerationResult({ ...result.data, displayUrl: result.data.url })
+      setGenerationState('success')
+      onGenerated(result.data.url, result.data.filename, result.data.id, result.data.generated_asset?.id || null)
+      return
+    }
+    seenTaskIdsRef.current.add(result.data.task_id)
+    setGenerationTaskId(result.data.task_id)
+    setGenerationQueueStatus(result.data.status)
+    setGenerationQueuePosition(result.data.queue_position)
   }
 
   const handleRemoveGeneratedBackground = async () => {
@@ -212,7 +287,9 @@ function ImageUpload({
             disabled={!sourceFilename || generationState === 'loading' || generationState === 'removing-background'}
             onClick={handleGenerate}
           >
-            {generationState === 'loading' ? 'Создаём иллюстрацию…' : generationResult ? 'Создать ещё раз' : 'Создать иллюстрацию'}
+            {generationState === 'loading'
+              ? (generationQueueStatus === 'queued' ? 'В очереди…' : 'Создаём иллюстрацию…')
+              : generationResult ? 'Создать ещё раз' : 'Создать иллюстрацию'}
           </button>
 
           {generatedAssetId ? (
@@ -228,7 +305,11 @@ function ImageUpload({
 
           {generationState === 'removing-background' ? <p className="upload-status upload-status--uploading" role="status">Удаление фона...</p> : null}
           {generationState === 'loading' ? (
-            <p className="upload-status upload-status--uploading" role="status">Запрос отправлен. Это может занять до трёх минут.</p>
+            <p className="upload-status upload-status--uploading" role="status">
+              {generationQueueStatus === 'queued'
+                ? `В очереди${generationQueuePosition ? ` · позиция ${generationQueuePosition}` : ''}`
+                : 'Создаём иллюстрацию…'}
+            </p>
           ) : null}
           {generationError ? <p className="upload-status upload-status--error" role="alert">{generationError}</p> : null}
           {generationResult ? (
@@ -262,10 +343,10 @@ function ImageUpload({
               <div className="media-meta">
                 <span>{fileName || 'Изображение'}</span>
                 <div className="media-actions">
-                  <button type="button" className="text-button" disabled={uploadState === 'processing'} onClick={() => inputRef.current?.click()}>
+                  <button type="button" className="text-button" disabled={uploadState === 'processing' || generationState === 'loading'} onClick={() => inputRef.current?.click()}>
                     Заменить
                   </button>
-                  <button type="button" className="text-button text-button--danger" disabled={uploadState === 'processing'} onClick={handleRemove}>
+                  <button type="button" className="text-button text-button--danger" disabled={uploadState === 'processing' || generationState === 'loading'} onClick={handleRemove}>
                     Удалить
                   </button>
                 </div>

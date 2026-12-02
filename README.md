@@ -12,13 +12,12 @@
 - загрузка изображения;
 - выбор типа упаковки;
 - выбор внешнего и внутреннего фона;
-- загрузка логотипа;
 - ввод имени и описания;
 - живой frontend-предпросмотр;
 - проверка связи React ↔ FastAPI;
 - сохранение гостевых проектов, настроек и metadata файлов в SQLite;
 - приватное локальное project file storage;
-- журнал синхронных задач генерации.
+- устойчивую очередь генерации изображений.
 
 ## Технологии
 
@@ -48,6 +47,88 @@
 ├── templates/
 └── .gitignore
 ```
+
+## Развёртывание для защиты
+
+Инструкция рассчитана на одну машину с macOS или Linux: backend, worker и браузер работают на одном компьютере. В командах ниже начальный каталог — корень репозитория `doll-packaging`. Держите все три процесса запущенными в отдельных терминалах.
+
+### Требования
+
+- Python 3.12 с поддержкой `venv`, Node.js 20.19.x или Node.js 22.12 и новее, а также npm. Сборка проверена на Node.js 25.
+- Интернет для установки зависимостей, обращения к PhotoPanda и первой загрузки модели удаления фона `isnet-general-use` (около 180 МБ).
+- Действующий `PHOTOPANDA_API_KEY` и достаточный баланс для генерации. Без ключа доступны интерфейс и остальные операции, но генерация не работает.
+- Свободные локальные порты `8000` и `5173`, доступ на запись в `backend/data/` и `backend/storage/`.
+
+### Подготовка
+
+Установите зависимости backend и создайте конфигурацию, если её ещё нет:
+
+```bash
+cd backend
+python3.12 -m venv .venv-bg
+source .venv-bg/bin/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
+```
+
+В `backend/.env` укажите `PHOTOPANDA_API_KEY`. Не добавляйте ключ в Git. Пути `DATABASE_PATH` и `FILE_STORAGE_ROOT` из примера задают SQLite и файловое хранилище; API и worker должны использовать один и тот же файл конфигурации и иметь доступ к этим путям. Миграции БД применяются при запуске API или worker.
+
+В другом терминале из корня проекта установите зависимости и соберите интерфейс:
+
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
+Для текста Monster High в PDF необходим шрифт Pirata One. Если файла `backend/assets/fonts/PirataOne-Regular.woff` нет в подготовленной копии проекта, после `npm ci` выполните из корня репозитория:
+
+```bash
+mkdir -p backend/assets/fonts
+test -f backend/assets/fonts/PirataOne-Regular.woff || cp frontend/node_modules/@fontsource/pirata-one/files/pirata-one-latin-400-normal.woff backend/assets/fonts/PirataOne-Regular.woff
+```
+
+### Запуск
+
+Запустите backend в первом терминале:
+
+```bash
+cd backend
+source .venv-bg/bin/activate
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Запустите worker очереди во втором терминале:
+
+```bash
+cd backend
+source .venv-bg/bin/activate
+python -m app.worker
+```
+
+Раздайте собранный frontend в третьем терминале:
+
+```bash
+cd frontend
+python3.12 -m http.server 5173 --bind 127.0.0.1 --directory dist
+```
+
+При запуске worker он начнёт обрабатывать ожидающие задачи. Для остановки каждого процесса нажмите `Ctrl+C` в его терминале.
+
+### Проверка
+
+Из ещё одного терминала проверьте ответы API и frontend:
+
+```bash
+curl -fsS http://localhost:8000/api/health
+curl -fsS -o /dev/null -w 'Frontend HTTP: %{http_code}\n' http://localhost:5173/
+```
+
+Ожидаемые результаты: `{"status":"ok"}` и `Frontend HTTP: 200`. Откройте http://localhost:5173/: должен появиться редактор и статус «Сервер: подключён». Для проверки пользовательского сценария выберите стиль, загрузите фото и скачайте PDF; для Monster High перед экспортом удалите фон. При проверке генерации через «Создать по фото» должен отображаться статус очереди, затем результат. Это отправит реальный платный запрос в PhotoPanda.
+
+`/api/health` подтверждает только ответ API, но не проверяет worker, подключение к PhotoPanda или загрузку модели. Если задача не выходит из очереди, проверьте терминал worker и общий путь `DATABASE_PATH`; при ошибке генерации проверьте ключ, баланс, интернет и наличие reference-файлов в `assets/`.
+
+**Ограничения развёртывания:** это конфигурация для демонстрации на локальной машине, не готовая публичная production-среда. Frontend использует `http://localhost:8000`, а CORS разрешает только `localhost:5173` и `127.0.0.1:5173`; на другом устройстве `localhost` укажет на него самого. Перед публикацией в сети необходимо настроить адрес API и CORS, HTTPS, защиту и автоматический запуск процессов. БД, загруженные фото и резервные копии нужно хранить на постоянном защищённом диске.
 
 ## Запуск frontend
 
@@ -115,9 +196,30 @@ SQLite используется через стандартный модуль `
 - `GET /api/projects/{id}/assets/{asset_id}/content` — приватно получить файл;
 - `DELETE /api/projects/{id}/assets/{asset_id}` — удалить asset;
 - `POST /api/projects/{id}/assets/{asset_id}/remove-background` — локально удалить фон у сохранённой генерации, без нового запроса в PhotoPanda;
-- `POST /api/images/generate` сохраняет task и generated assets, если переданы `project_id` и `guest_token`. Вызовы без них сохраняют старый контракт.
+- `POST /api/images/generate` ставит project generation в очередь и возвращает `202`, `task_id` и позицию. Передаются `project_id`, `guest_token` и `Idempotency-Key`;
+- `GET /api/projects/{id}/tasks/{task_id}` возвращает статус, позицию и готовые assets по гостевому token.
 
-Генерация PhotoPanda и удаление фона сейчас синхронны в рамках HTTP-запроса. `generation_tasks` фиксирует `running` → `succeeded`/`failed`, но отдельной очереди фоновых workers пока нет. Превью сборки и PDF export ещё не реализованы, поэтому соответствующие типы assets/templates зарезервированы в схеме. Старый совместимый endpoint `/uploads/images` всё ещё обслуживает прежние одиночные upload/generation вызовы; новые project assets не публикуются там.
+Project generation выполняется отдельным worker-процессом; legacy-вызов `/api/images/generate` без `project_id` сохраняет синхронный контракт. Старый совместимый endpoint `/uploads/images` всё ещё обслуживает прежние одиночные upload/generation вызовы; новые project assets не публикуются там.
+
+## Очередь генерации
+
+Очередь использует существующую SQLite `generation_tasks` таблицу и файл, заданный `DATABASE_PATH`; отдельный брокер не нужен. API и worker должны запускаться на одной машине и использовать одинаковые `backend/.env`, `DATABASE_PATH` и `FILE_STORAGE_ROOT`. В двух терминалах из корня проекта запустите:
+
+```bash
+cd backend
+source .venv-bg/bin/activate
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+```bash
+cd backend
+source .venv-bg/bin/activate
+python -m app.worker
+```
+
+Worker обрабатывает задачи по FIFO, по умолчанию одну за раз (`GENERATION_WORKER_CONCURRENCY=1`). При запуске нескольких workers задайте одинаковое значение concurrency всем процессам. Настройки: `GENERATION_MAX_ATTEMPTS=3` ограничивает число запусков, `GENERATION_LEASE_SECONDS=300` задаёт срок lease. Worker продлевает lease heartbeat-ами; после аварийного завершения просроченная задача возвращается в очередь, а после исчерпания попыток получает `failed`. Временные ответы PhotoPanda (429 и 5xx) повторяются с экспоненциальной задержкой. Idempotency key не допускает повторную постановку одного запроса; явный новый запуск использует новый ключ.
+
+Это очередь с at-least-once обработкой, не exactly-once вызовом внешнего провайдера. Если worker завершится после того, как PhotoPanda выполнил платную генерацию, но до сохранения полученного файла, при recovery провайдер может быть вызван повторно. Уже сохранённые generated assets повторно не создаются. SQLite очередь рассчитана на один хост и умеренную нагрузку; при переходе к нескольким хостам потребуется брокер вроде RabbitMQ.
 
 Тесты backend: из папки `backend/` выполните `python -m pytest tests -q` в окружении, установленном из `requirements.txt`.
 
@@ -189,4 +291,4 @@ pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-В существующем frontend загрузите исходное фото, выберите Bratz или Monster High, перейдите на «Создать по фото» и запустите генерацию. Повтор доступен вручную; автоматических повторов нет. Результат отображается в текущем preview-сценарии. Для запуска тестов используйте `python -m pytest backend/tests` из корня репозитория или `pytest -q` из `backend/`; тесты мокируют весь PhotoPanda HTTP-трафик и не расходуют баланс.
+В существующем frontend загрузите исходное фото, выберите Bratz или Monster High, перейдите на «Создать по фото» и запустите генерацию. Интерфейс показывает очередь и статус, получает результат polling-ом и восстанавливает активную задачу после обновления страницы. Временные ошибки автоматически повторяются worker-ом; постоянную ошибку можно повторить вручную. Для запуска тестов используйте `python -m pytest backend/tests` из корня репозитория или `pytest -q` из `backend/`; тесты мокируют весь PhotoPanda HTTP-трафик и не расходуют баланс.
