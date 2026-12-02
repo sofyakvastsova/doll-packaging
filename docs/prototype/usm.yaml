@@ -24,39 +24,53 @@ scenarios:
 activities:
   - id: A-01
     title: Фото и стиль
-    role: Пользователь
+    role: Мастер-кукольник, заказчик подарка
     tasks:
-      - {id: U-01, title: Подготовить изображение}
+      - {id: U-01, title: Загрузить фото}
+      - {id: U-02, title: Выбрать стиль и палитру}
   - id: A-02
     title: Получить куклу
-    role: Пользователь
+    role: Мастер-кукольник, заказчик подарка
     tasks:
-      - {id: U-02, title: Сформировать или загрузить куклу}
+      - {id: U-03, title: Сгенерировать куклу}
+      - {id: U-04, title: Загрузить своё изображение куклы}
   - id: A-03
-    title: Оформить и скачать упаковку
-    role: Пользователь
+    title: Оформить коробку
+    role: Мастер-кукольник, заказчик подарка
     tasks:
-      - {id: U-03, title: Настроить оформление}
-      - {id: U-04, title: Получить PDF}
+      - {id: U-05, title: Добавить имя и текст}
+      - {id: U-06, title: Автоматически разместить элементы}
+      - {id: U-11, title: Выбрать тип упаковки}
+      - {id: U-08, title: Просмотреть упаковку в 3D}
+  - id: A-04
+    title: Получить PDF
+    role: Мастер-кукольник, заказчик подарка
+    tasks:
+      - {id: U-09, title: Скачать PDF для печати}
+  - id: A-05
+    title: Оплатить
+    role: Заказчик подарка
+    tasks:
+      - {id: U-10, title: Оплатить PDF}
 features:
-  - {id: US1, task_id: U-01, scenario_id: S-01, title: Выбор типа упаковки, expected: Доступен выбор Bratz или Monster High., stage: prototype, priority: could, status: working, depends_on: []}
-  - {id: US2, task_id: U-01, scenario_id: S-01, title: Загрузка фото, expected: JPG или PNG сохраняется в проекте и показывается в редакторе., stage: prototype, priority: must, status: working, depends_on: []}
-  - {id: US3, task_id: U-02, scenario_id: S-01, title: Генерация куклы, expected: При доступном PhotoPanda задача завершается и результат доступен проекту., stage: prototype, priority: must, status: working, depends_on: [US2]}
-  - {id: US4, task_id: U-03, scenario_id: S-01, title: Стиль и палитра, expected: Выбранные стиль и цвета меняют оформление шаблона., stage: prototype, priority: must, status: working, depends_on: [US1]}
-  - {id: US5, task_id: U-03, scenario_id: S-01, title: Имя и описание, expected: Имя и описание отображаются на шаблоне., stage: prototype, priority: must, status: working, depends_on: [US1]}
-  - {id: US6, task_id: U-03, scenario_id: S-01, title: Авторазмещение в шаблоне, expected: Доступные изображение и текст размещаются на развёртке выбранного стиля., stage: prototype, priority: must, status: working, depends_on: [US3, US5]}
-  - {id: US10, task_id: U-04, scenario_id: S-01, title: PDF на A4, expected: Скачивается PDF с пятью страницами Bratz или четырьмя страницами Monster High., stage: prototype, priority: must, status: working, depends_on: [US6]}
-  - {id: US11, task_id: U-02, scenario_id: S-01, title: Загрузка собственного изображения, expected: Пользователь может использовать готовое изображение куклы без AI-генерации., stage: prototype, priority: should, status: working, depends_on: [US2]}
-  - {id: US8, task_id: U-03, scenario_id: S-01, title: Изменение данных и повторная генерация, expected: Пользователь меняет оформление и может запустить новую генерацию., stage: prototype, priority: should, status: working, depends_on: [US3]}
-  - {id: US9, task_id: U-04, scenario_id: S-01, title: Оплата PDF, expected: Пользователь оплачивает подготовленный PDF перед скачиванием., stage: mvp, priority: should, status: planned, depends_on: [US10]}
-  - {id: US7, task_id: U-03, scenario_id: S-01, title: 3D-предпросмотр, expected: Пользователь осматривает упаковку в 3D до оплаты., stage: mup, priority: could, status: planned, depends_on: [US6]}
+  - {id: US2, task_id: U-01, scenario_id: S-01, title: Загрузка фото, expected: Фото проходит проверку и показывается в редакторе., stage: rat-poc, priority: must, status: working, depends_on: [], estimate_days: 3}
+  - {id: US4, task_id: U-02, scenario_id: S-01, title: Стиль и палитра, expected: Выбранные стиль и цвета меняют оформление шаблона., stage: rat-poc, priority: must, status: working, depends_on: [], estimate_days: 3}
+  - {id: US3, task_id: U-03, scenario_id: S-01, title: Генерация куклы (PhotoPanda), expected: При доступном PhotoPanda задача завершается и результат доступен проекту., stage: rat-poc, priority: must, status: working, depends_on: [US2], estimate_days: 0}
+  - {id: US11, task_id: U-04, scenario_id: S-01, title: Своё изображение куклы, expected: Пользователь может продолжить упаковку с готовым изображением без AI-генерации., stage: rat-poc, priority: should, status: working, depends_on: [US2], estimate_days: 0}
+  - {id: US5, task_id: U-05, scenario_id: S-01, title: Имя и текст, expected: Имя и описание отображаются на шаблоне., stage: prototype, priority: must, status: working, depends_on: [], estimate_days: 1}
+  - {id: US6, task_id: U-06, scenario_id: S-01, title: Авторазмещение в шаблоне, expected: Доступные изображение и текст размещаются на развёртке выбранного стиля., stage: prototype, priority: must, status: working, depends_on: [US3, US5], estimate_days: 3}
+  - {id: US10, task_id: U-09, scenario_id: S-01, title: PDF на A4 для печати, expected: Скачивается PDF с пятью страницами Bratz или четырьмя страницами Monster High., stage: prototype, priority: must, status: working, depends_on: [US6], estimate_days: 3}
+  - {id: US8, task_id: U-03, scenario_id: S-01, title: Изменить и перегенерировать, expected: Пользователь меняет данные и повторно запускает генерацию., stage: mvp, priority: should, status: working, depends_on: [US3], estimate_days: 1}
+  - {id: US9, task_id: U-10, scenario_id: S-01, title: Оплата PDF, expected: Пользователь оплачивает подготовленный PDF перед скачиванием., stage: mvp, priority: should, status: planned, depends_on: [US10], estimate_days: 3}
+  - {id: US1, task_id: U-11, scenario_id: S-01, title: Выбор типа упаковки, expected: Доступен выбор Bratz или Monster High., stage: mup, priority: could, status: working, depends_on: [], estimate_days: 2}
+  - {id: US7, task_id: U-08, scenario_id: S-01, title: 3D-предпросмотр, expected: Пользователь осматривает упаковку в 3D до оплаты., stage: mup, priority: could, status: planned, depends_on: [US6], estimate_days: 5}
 scope_changes:
-  - БД проектов и очередь задач уже включены в прототип; презентация планировала хранение проектов и статусов на MVP.
+  - В прототип добавлены SQLite-хранение проектов и файлов, а также очередь задач с worker; в презентации они были вынесены в следующий этап.
 mvp:
   architecture_changes:
     - Добавить платёжный сервис и серверную проверку права скачивания PDF; не считать текущий access hook полноценной оплатой.
     - Для публичной установки настроить HTTPS, адрес API, CORS и управление процессами; при работе нескольких хостов заменить SQLite и локальное хранилище подходящими общими сервисами.
     - Добавить учётные записи и восстановление доступа к проектам, если они потребуются пользователям.
   checkpoint:
-    date: '2026-12-19'
-    expected: Предлагаемая дата для согласования командой; на стенде MVP можно проверить оплату тестовым платежом и выдачу PDF только после подтверждения.
+    date: '2026-12-05'
+    expected: 'Контрольная точка прототипа из презентации: показать связанный сценарий от фото до PDF на двух стилях. Дата MVP и критерии оплаты должны быть согласованы отдельно.'
