@@ -22,6 +22,7 @@ function PackagePreview({
   dollImage,
   bratzColors,
   dollName,
+  description,
 }) {
   const [monsterHighSvgSources, setMonsterHighSvgSources] = useState([])
   const [bratzSvgSources, setBratzSvgSources] = useState({})
@@ -149,16 +150,53 @@ function PackagePreview({
                       </text>
                     </svg>
                   ) : null}
+                  {sheet.id === 'sheet21' && description ? (
+                    <svg className="bratz-description-layer" viewBox="0 0 595 842" aria-label="History text">
+                      {(() => {
+                        const latinDescription = description
+                          .replace(/\t/g, '    ')
+                          .replace(/[^a-zA-Z0-9 ,.!?'\-\n ]/g, ' ')
+                          .replace(/[ ]+/g, ' ')
+                          .trim()
+                        const maxChars = 24
+                        const lines = []
+                        for (const sourceLine of latinDescription.split('\n')) {
+                          const words = sourceLine.split(' ').filter(Boolean)
+                          let line = ''
+                          for (const word of words) {
+                            const candidate = line ? `${line} ${word}` : word
+                            if (candidate.length <= maxChars) line = candidate
+                            else {
+                              if (line) lines.push(line)
+                              line = word
+                            }
+                          }
+                          if (line) lines.push(line)
+                          else lines.push('')
+                        }
+                        return lines.slice(0, 9).map((textLine, lineIndex) => (
+                          <text
+                            key={`${textLine}-${lineIndex}`}
+                            className="bratz-description-text"
+                            x="59.5"
+                            y={292.06 + lineIndex * 28}
+                            style={{ fill: bratzColors?.text || '#8D3A95' }}
+                          >
+                            {textLine}
+                          </text>
+                        ))
+                      })()}
+                    </svg>
+                  ) : null}
                 </div>
               ) : (
                 <img src={url} alt={`Bratz: ${sheet.name}`} />
               )}
-              <figcaption>{sheet.name}</figcaption>
             </figure>
             )
           })}
         </div>
-    </div>
+      </div>
   )
 }
 

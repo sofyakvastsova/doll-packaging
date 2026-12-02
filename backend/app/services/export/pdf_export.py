@@ -56,7 +56,7 @@ def export_snapshot_hash(snapshot: dict) -> str:
             template_versions.append((filename, hashlib.sha256(template_path.read_bytes()).hexdigest()))
 
     payload = {
-        'renderer_version': 'bratz-overlay-v2',
+        'renderer_version': 'bratz-description-vector-v2',
         'style': style,
         'template_id': snapshot.get('template_id'),
         'settings': settings,
@@ -173,6 +173,68 @@ def _lobster_name_paths(name: str, left: float, top: float, width: float, height
             f'stroke-linejoin="round" paint-order="stroke fill">{"".join(path_elements)}</g>')
 
 
+def _lobster_description_text(description: str, left: float, top: float, width: float, height: float, text_color: str) -> str:
+    if not description or not LOBSTER_FONT.is_file():
+        return ''
+
+    font = TTFont(str(LOBSTER_FONT))
+    cmap = font.getBestCmap()
+    hmtx = font['hmtx'].metrics
+    units = font['head'].unitsPerEm
+    font_size = 20
+
+    def wrapped_lines(text: str) -> list[str]:
+        result = []
+        for source_line in text.replace('\r', '').split('\n'):
+            words = source_line.split()
+            if not words:
+                result.append('')
+                continue
+            line = words[0]
+            for word in words[1:]:
+                candidate = f'{line} {word}'
+                candidate_width = sum(hmtx[cmap.get(ord(ch), '.notdef')][0] for ch in candidate) * font_size / units
+                if candidate_width <= width:
+                    line = candidate
+                else:
+                    result.append(line)
+                    line = word
+            result.append(line)
+        return result
+
+    description = ''.join(ch for ch in description if ch.isascii() and (ch.isalnum() or ch in " ,.!?' -\t\n"))
+    description = description.replace('\t', '    ')
+    lines = wrapped_lines(description)
+    line_height = font_size * 1.15
+    max_lines = max(1, int(height / line_height))
+    lines = lines[:max_lines]
+    text_elements = []
+    for line_index, line in enumerate(lines):
+        glyph_names = [cmap.get(ord(ch), '.notdef') for ch in line]
+        advance = sum(hmtx[glyph][0] for glyph in glyph_names) * font_size / units
+        x = left
+        y = top + font_size + line_index * line_height
+        glyph_paths = []
+        cursor = 0
+        glyph_set = font.getGlyphSet()
+        for ch in line:
+            glyph_name = cmap.get(ord(ch), '.notdef')
+            glyph = glyph_set[glyph_name]
+            pen = SVGPathPen(glyph_set)
+            glyph.draw(pen)
+            path = pen.getCommands()
+            if path:
+                glyph_paths.append(
+                    f'<path d="{path}" transform="translate({x + cursor * font_size / units:.3f} {y:.3f}) '
+                    f'scale({font_size / units:.6f} {-font_size / units:.6f})"/> '
+                )
+            cursor += hmtx[glyph_name][0]
+        text_elements.append(f'<g fill="{text_color}" stroke="none">{"".join(glyph_paths)}</g>')
+    font_face = base64.b64encode(LOBSTER_FONT.read_bytes()).decode('ascii')
+    style = f'<style>@font-face{{font-family:Lobster;src:url(data:font/ttf;base64,{font_face}) format("truetype")}}</style>'
+    return f'{style}{"".join(text_elements)}'
+
+
 def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, settings: dict) -> bytes:
     parts = []
     if doll_bytes:
@@ -189,6 +251,9 @@ def _svg_overlay(doll_bytes: bytes | None, name: str, style: str, index: int, se
         if not isinstance(text_color, str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', text_color):
             text_color = '#8D3A95'
         parts.append(_lobster_name_paths(name, 59.5, 665.98, 238, 92.62, text_color))
+        description = settings.get('description', '')
+        if isinstance(description, str) and description.strip():
+            parts.append(_lobster_description_text(description, 59.5, 292.06, 196.35, 252.6, text_color))
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="595" height="842" viewBox="0 0 595 842">{"".join(parts)}</svg>'
     return cairosvg.svg2pdf(bytestring=svg.encode('utf-8'), output_width=595, output_height=842)
 
