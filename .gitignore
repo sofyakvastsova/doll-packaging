@@ -1,8 +1,15 @@
 node_modules/
 .venv/
+.venv-bg/
 .env
 __pycache__/
 *.pyc
 .DS_Store
 generated/
 backend/uploads/
+backend/data/
+backend/storage/
+backend/backups/
+backend/.env
+assets/test_no_bg.png
+assets/test2_no_bg.png

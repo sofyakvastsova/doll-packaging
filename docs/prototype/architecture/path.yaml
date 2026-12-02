@@ -1,0 +1,20 @@
+scenario_id: S-01
+precondition: Пользователь открыл редактор; API и worker запущены, PhotoPanda настроен, исходное фото доступно.
+budget_note: Временные бюджеты и p95 не измерялись на сдаваемой версии; значения из презентации являются целями, а не результатами измерения этой сборки.
+bottleneck:
+  resource: PhotoPanda и единственный слот worker по умолчанию
+  reason: Внешняя генерация зависит от сети и провайдера; при нескольких задачах они ожидают в очереди.
+  check: На тестовом стенде измерить длительность ожидания и обработки при пяти и десяти одновременных запросах; не считать гипотезу подтверждённой до измерений.
+response_budgets:
+  - title: Основной путь от фотографии до PDF
+    from: Пользователь выбирает стиль и загружает фото.
+    to: Пользователь получает PDF с листами A4.
+    steps:
+      - {id: P-01, container: web, action: Принять выбор стиля и фото., resource: Браузер пользователя}
+      - {id: P-02, container: api, action: Проверить и сохранить asset и параметры проекта., resource: HTTP и файловая система}
+      - {id: P-03, container: db, action: Сохранить задачу generation_tasks со статусом queued., resource: SQLite}
+      - {id: P-04, container: worker, action: Захватить задачу и обратиться к PhotoPanda., resource: SQLite и HTTPS}
+      - {id: P-05, container: worker, action: Сохранить ответ и обработать изображение с rembg., resource: Файловая система и CPU}
+      - {id: P-06, container: web, action: Опросить API и показать результат и параметры упаковки., resource: HTTP и отрисовка браузера}
+      - {id: P-07, container: api, action: Сформировать PDF из SVG и сохранённых данных., resource: CairoSVG и файловая система}
+      - {id: P-08, container: web, action: Получить и скачать PDF., resource: HTTP и браузер}
